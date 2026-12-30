@@ -25,7 +25,12 @@
  * filter on the account to widen results.
  */
 
-import { MAX_COMMENT_SEND_ATTEMPTS } from "@/lib/queue/comment-delivery";
+import {
+  isPastPrivateReplyWindow,
+  lookbackMs,
+  publicReplyPool,
+  MAX_COMMENT_SEND_ATTEMPTS,
+} from "@/lib/queue/comment-delivery";
 import { hasLegacyUnconfirmedDelivery } from "@/lib/instagram/delivery-errors";
 import { prisma } from "@/lib/db/client";
 import { getDMQueue } from "@/lib/queue/client";
@@ -41,12 +46,12 @@ import {
 } from "@/lib/instagram/provider";
 import { matchKeywords } from "@/lib/utils/keyword-matcher";
 
-// Only consider comments from the last few days — older ones are outside
-// Instagram's private-reply window anyway, so a DM to them would just fail.
-const LOOKBACK_HOURS = Number(process.env.COMMENT_POLL_LOOKBACK_HOURS ?? 72);
 // Hard cap on how many new comments a single campaign can enqueue per sweep, so
 // a viral post drains gradually instead of bursting into the comment API.
 const MAX_NEW_PER_SWEEP = Number(process.env.COMMENT_POLL_MAX_PER_SWEEP ?? 30);
+// Newest comments read per post on each sweep. Raise it to reach further back on
+// a busy post; every sweep reads them all again.
+export const MAX_COMMENTS_PER_POST = Number(process.env.COMMENT_POLL_MAX_COMMENTS ?? 800);
 // For "any post" campaigns, how many recent posts to scan.
 const RECENT_MEDIA_LIMIT = 10;
 
@@ -66,6 +71,28 @@ function errMessage(error: unknown): string {
   return "Unknown error";
 }
 
+function isExpired(comment: InstagramComment): boolean {
+  return isPastPrivateReplyWindow(Date.parse(comment.timestamp));
+}
+
+/** Whether someone else's comment has the words the campaign looks for. */
+export function matchesCampaign(
+  comment: InstagramComment,
+  campaign: { matchAnyWord: boolean; keywords: string[]; wholeWordMatch: boolean },
+  ownerId: string
+): boolean {
+  const authorId = comment.from?.id;
+  if (!authorId || authorId === ownerId) return false;
+  return (
+    campaign.matchAnyWord ||
+    matchKeywords(comment.text ?? "", campaign.keywords, campaign.wholeWordMatch).matched
+  );
+}
+
+export function hasOwnerReply(comment: InstagramComment, ownerId: string): boolean {
+  return (comment.replies?.data ?? []).some((r) => r.from?.id === ownerId);
+}
+
 /** One reconciliation pass across every active campaign. */
 export async function reconcileComments(): Promise<void> {
   const automations = await prisma.automation.findMany({
@@ -79,6 +106,10 @@ export async function reconcileComments(): Promise<void> {
       keywords: true,
       wholeWordMatch: true,
       publicReplyEnabled: true,
+      publicReplyMessage: true,
+      publicReplyMessages: true,
+      lookbackDays: true,
+      oldCommentReply: true,
       workspaceId: true,
       instagramAccount: {
         select: {
@@ -95,13 +126,12 @@ export async function reconcileComments(): Promise<void> {
     },
   });
 
-  const sinceMs = Date.now() - LOOKBACK_HOURS * 60 * 60 * 1000;
   const tokenCache = new Map<string, InstagramContext | null>();
 
   for (const automation of automations) {
     const stat = await sweepCampaign({
       automation: automation,
-      sinceMs: sinceMs,
+      sinceMs: Date.now() - lookbackMs(automation.lookbackDays),
       tokenCache: tokenCache,
     }).catch(
       (error): SweepStat => ({
@@ -131,6 +161,10 @@ async function sweepCampaign({
     keywords: string[];
     wholeWordMatch: boolean;
     publicReplyEnabled: boolean;
+    publicReplyMessage: string | null;
+    publicReplyMessages: string[];
+    lookbackDays: number | null;
+    oldCommentReply: string;
     instagramAccount: {
       id: string;
       instagramId: string;
@@ -200,6 +234,7 @@ async function sweepCampaign({
         context: accessToken,
         mediaId: mediaId,
         sinceMs: sinceMs,
+        max: MAX_COMMENTS_PER_POST,
       });
     } catch (error) {
       stat.errors.push(`Comments ${mediaId}: ${errMessage(error)}`);
@@ -209,23 +244,12 @@ async function sweepCampaign({
     // Keep only comments that (a) aren't the account's own, (b) match the
     // keyword, and (c) have no reply from the account owner yet.
     const needsAction = comments.filter((c) => {
-      const authorId = c.from?.id;
-      if (!authorId || authorId === account.instagramId) return false;
-
-      const matched = automation.matchAnyWord
-        ? true
-        : matchKeywords(
-            c.text ?? "",
-            automation.keywords,
-            automation.wholeWordMatch
-          ).matched;
-      if (!matched) return false;
+      // Too old for a DM and no public reply to post: nothing to send.
+      if (isExpired(c) && publicReplyPool(automation, true).length === 0) return false;
+      if (!matchesCampaign(c, automation, account.instagramId)) return false;
       stat.matched += 1;
 
-      const ownerReplied = (c.replies?.data ?? []).some(
-        (r) => r.from?.id === account.instagramId
-      );
-      if (ownerReplied) {
+      if (hasOwnerReply(c, account.instagramId)) {
         stat.alreadyReplied += 1;
         return false;
       }
@@ -250,12 +274,17 @@ async function sweepCampaign({
         publicReplyDeliveryUnconfirmed: true,
       },
     });
+    const expiredIds = new Set(needsAction.filter(isExpired).map((c) => c.id));
     const handledSet = new Set(logs.filter((log) => {
-      const dmStopped = log.status === "SENT" || log.status === "SKIPPED_PLAN_LIMIT" ||
+      const expired = expiredIds.has(log.commentId);
+      const dmStopped = expired || log.status === "SENT" || log.status === "SKIPPED_PLAN_LIMIT" ||
         log.dmDeliveryUnconfirmed || log.attempts >= MAX_COMMENT_SEND_ATTEMPTS ||
         (log.status === "FAILED" && hasLegacyUnconfirmedDelivery(log.errorMessage));
-      const replyStopped = !automation.publicReplyEnabled ||
-        log.publicReplySentAt || log.publicReplyDeliveryUnconfirmed;
+      // Someone who got the DM in time must not get the older-comment reply too.
+      const missedDm = expired && log.status !== "SENT" && !log.dmDeliveryUnconfirmed;
+      const replyStopped = publicReplyPool(automation, missedDm).length === 0 ||
+        log.publicReplySentAt || log.publicReplyDeliveryUnconfirmed ||
+        (expired && log.attempts >= MAX_COMMENT_SEND_ATTEMPTS);
       return dmStopped && replyStopped;
     }).map((log) => log.commentId));
 
@@ -278,6 +307,7 @@ async function sweepCampaign({
         commentText: c.text ?? "",
         commenterId: c.from!.id,
         commenterName: c.from?.username,
+        commentedAt: Date.parse(c.timestamp) || undefined,
         mediaId,
         // When the sweep is looking at an ad, the campaign is bound to the post
         // the ad was made from: without this the worker matches nothing and

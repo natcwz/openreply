@@ -13,6 +13,7 @@ const statusConfig: Record<string, { text: string; label: StaticMessageKey }> = 
   SKIPPED_DEDUP: { text: "text-muted", label: "Dedup" },
   SKIPPED_RATE_LIMIT: { text: "text-warning", label: "Rate limited" },
   SKIPPED_PLAN_LIMIT: { text: "text-warning", label: "Skipped" },
+  SKIPPED_TOO_OLD: { text: "text-muted", label: "Too old for a DM" },
   SKIPPED_NO_MATCH: { text: "text-muted", label: "No match" },
 };
 

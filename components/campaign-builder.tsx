@@ -15,6 +15,11 @@
 import { useI18n } from "@/lib/i18n/provider";
 import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
+import CampaignAiReplies, {
+  type AiSample,
+  useAiWorkspace,
+} from "@/components/campaign-ai-replies";
+import ExistingComments, { ALL_COMMENTS_DAYS } from "@/components/existing-comments";
 import AccountSelect, { type AccountOption } from "@/components/account-select";
 import PostPicker from "@/components/post-picker";
 import CampaignPreview, { type PreviewTab } from "@/components/campaign-preview";
@@ -53,6 +58,10 @@ interface LoadedCampaign {
   publicReplyEnabled: boolean;
   publicReplyMessage: string | null;
   publicReplyMessages: string[];
+  aiRepliesEnabled: boolean;
+  aiReplyInstructions: string;
+  lookbackDays: number | null;
+  oldCommentReply: string;
   isActive: boolean;
   instagramAccountId: string;
   trackedLinks?: { destinationUrl: string; label?: string | null }[];
@@ -61,6 +70,8 @@ interface LoadedCampaign {
 interface CampaignBuilderProps {
   mode: "new" | "edit";
   campaignId?: string;
+  /** Opened to answer comments that are already on a post. */
+  forExistingComments?: boolean;
 }
 
 function Section({
@@ -110,13 +121,18 @@ function Radio({
 function Toggle({
   on,
   onToggle,
+  label,
 }: {
   on: boolean;
   onToggle: () => void;
+  label?: string;
 }) {
   return (
     <button
       type="button"
+      role="switch"
+      aria-checked={on}
+      aria-label={label}
       onClick={onToggle}
       className={`relative h-6 w-11 shrink-0 rounded-full transition-colors ${
         on ? "bg-accent" : "bg-zinc-300"
@@ -131,7 +147,11 @@ function Toggle({
   );
 }
 
-export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderProps) {
+export default function CampaignBuilder({
+  mode,
+  campaignId,
+  forExistingComments = false,
+}: CampaignBuilderProps) {
   const { t } = useI18n();
   const router = useRouter();
 
@@ -165,6 +185,14 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
 
   const [publicReplyEnabled, setPublicReplyEnabled] = useState(false);
   const [publicReplyMessages, setPublicReplyMessages] = useState<string[]>([""]);
+
+  const [aiRepliesEnabled, setAiRepliesEnabled] = useState(true);
+  const [aiReplyInstructions, setAiReplyInstructions] = useState("");
+  const aiWorkspace = useAiWorkspace();
+
+  const [answerExisting, setAnswerExisting] = useState(forExistingComments);
+  const [lookbackDays, setLookbackDays] = useState(ALL_COMMENTS_DAYS);
+  const [oldCommentReply, setOldCommentReply] = useState("");
 
   const [openingDmEnabled, setOpeningDmEnabled] = useState(false);
   const [openingDmMessage, setOpeningDmMessage] = useState("");
@@ -272,6 +300,11 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
               ? [c.publicReplyMessage]
               : [""]
         );
+        setAiRepliesEnabled(c.aiRepliesEnabled);
+        setAiReplyInstructions(c.aiReplyInstructions);
+        setAnswerExisting(c.lookbackDays !== null);
+        setLookbackDays(c.lookbackDays ?? ALL_COMMENTS_DAYS);
+        setOldCommentReply(c.oldCommentReply);
         setOpeningDmEnabled(c.openingDmEnabled);
         setOpeningDmMessage(c.openingDmMessage ?? "");
         setOpeningDmButtonLabel(c.openingDmButtonLabel ?? "");
@@ -372,6 +405,35 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
   const username =
     accounts.find((a) => a.id === selectedAccountId)?.username ?? "yourbrand";
 
+  // The next post has no comments yet.
+  const looksBack = answerExisting && triggerScope !== "next";
+  const usesOldReply = looksBack && lookbackDays > 7;
+  const firstPublicReply = publicReplyEnabled
+    ? publicReplyMessages.find((m) => m.trim()) ?? ""
+    : "";
+
+  // The messages the AI adapts, for its preview.
+  const aiSamples = (
+    [
+      {
+        label: "Public reply under the post",
+        channel: "public",
+        template: firstPublicReply,
+      },
+      {
+        label: "Opening DM",
+        channel: "dm",
+        template: openingDmEnabled ? openingDmMessage : "",
+      },
+      { label: "DM with the link", channel: "dm", template: dmMessage },
+      {
+        label: "Public reply to older comments",
+        channel: "public",
+        template: usesOldReply ? oldCommentReply : "",
+      },
+    ] satisfies AiSample[]
+  ).filter((sample) => sample.template.trim());
+
   function handlePostSelect(
     id: string,
     url?: string,
@@ -399,6 +461,8 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
     if (!dmMessage.trim()) return setError(t("Add the DM with the link."));
     if (openingDmEnabled && (!openingDmMessage.trim() || !openingDmButtonLabel.trim()))
       return setError(t("Your opening DM needs a message and a button label."));
+    if (usesOldReply && !oldCommentReply.trim())
+      return setError(t("Write the public reply for comments older than 7 days."));
 
     setSaving(true);
 
@@ -421,6 +485,10 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
       publicReplyMessages: publicReplyEnabled
         ? publicReplyMessages.map((m) => m.trim()).filter(Boolean)
         : [],
+      aiRepliesEnabled,
+      aiReplyInstructions,
+      lookbackDays: looksBack ? lookbackDays : null,
+      oldCommentReply,
       trackedDestinationUrl: trackedDestinationUrl.trim() || "",
       linkButtonLabel: linkButtonLabel.trim() || "Open link",
       secondaryDestinationUrl: secondaryDestinationUrl.trim() || "",
@@ -566,6 +634,18 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
           <span className="text-muted">
             {t("Fields are prefilled from your CSV. Pick the reel, edit anything, and save to load the next one — or Skip if you don’t want this one.")}
           </span>
+        </div>
+      )}
+
+      {forExistingComments && (
+        <div className="rounded border border-accent/30 bg-accent/5 px-4 py-3 text-sm">
+          <p className="font-medium text-foreground">{t("Reply to comments you already have")}</p>
+          <ol className="mt-1 list-decimal space-y-0.5 pl-5 text-muted">
+            <li>{t("Pick the old post.")}</li>
+            <li>{t("Choose the words to look for, or any word to answer everyone.")}</li>
+            <li>{t("Under “Comments you already have”, write the reply for older comments and check what the AI will say.")}</li>
+            <li>{t("Write the DM for recent and new comments, then press Go Live.")}</li>
+          </ol>
         </div>
       )}
 
@@ -814,6 +894,49 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
           )}
         </Section>
 
+        {triggerScope !== "next" && (
+          <Section title={t("Comments you already have")}>
+            <div className="rounded-lg border border-border p-3">
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-sm text-foreground">
+                  {t("also reply to comments already on the post")}
+                </span>
+                <Toggle
+                  on={answerExisting}
+                  onToggle={() => setAnswerExisting(!answerExisting)}
+                  label={t("also reply to comments already on the post")}
+                />
+              </div>
+              {answerExisting && (
+                <ExistingComments
+                  lookbackDays={lookbackDays}
+                  onLookbackChange={setLookbackDays}
+                  oldReply={oldCommentReply}
+                  onOldReplyChange={setOldCommentReply}
+                  filter={{
+                    instagramAccountId: selectedAccountId,
+                    postId: triggerScope === "specific" ? postId : null,
+                    matchAnyWord: matchMode === "any",
+                    keywords: matchMode === "any" ? [] : keywords,
+                    wholeWordMatch,
+                    automationId: campaignId,
+                  }}
+                  usualReply={
+                    firstPublicReply
+                      ? { channel: "public", template: firstPublicReply }
+                      : { channel: "dm", template: openingDmEnabled ? openingDmMessage : dmMessage }
+                  }
+                  ai={{
+                    enabled: aiRepliesEnabled,
+                    instructions: aiReplyInstructions,
+                    workspace: aiWorkspace,
+                  }}
+                />
+              )}
+            </div>
+          </Section>
+        )}
+
         <Section title={t("They will get")}>
           <div className="rounded-lg border border-border p-3">
             <div className="flex items-center justify-between">
@@ -989,6 +1112,29 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
                   {" {username}"} {t("personalizes it. Max 24 hours, to stay inside Instagram's messaging window.")}
                 </p>
               </div>
+            )}
+          </div>
+        </Section>
+
+        <Section title={t("AI replies")}>
+          <div className="rounded-lg border border-border p-3">
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-sm text-foreground">
+                {t("adapt these messages to each comment")}
+              </span>
+              <Toggle
+                on={aiRepliesEnabled}
+                onToggle={() => setAiRepliesEnabled(!aiRepliesEnabled)}
+                label={t("adapt these messages to each comment")}
+              />
+            </div>
+            {aiRepliesEnabled && (
+              <CampaignAiReplies
+                instructions={aiReplyInstructions}
+                onInstructionsChange={setAiReplyInstructions}
+                samples={aiSamples}
+                workspace={aiWorkspace}
+              />
             )}
           </div>
         </Section>

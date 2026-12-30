@@ -56,6 +56,10 @@ const createAutomationSchema = z
       .max(10)
       .optional()
       .default([]),
+    aiRepliesEnabled: z.boolean().optional().default(true),
+    aiReplyInstructions: z.string().trim().max(1000).optional().default(""),
+    lookbackDays: z.number().int().min(1).max(3650).optional().nullable(),
+    oldCommentReply: z.string().trim().max(1000).optional().default(""),
     // Empty string means "no tracked link"; a URL sets one.
     trackedDestinationUrl: z
       .union([z.string().url(), z.literal("")])
@@ -114,6 +118,10 @@ const updateAutomationSchema = z.object({
   publicReplyEnabled: z.boolean().optional(),
   publicReplyMessage: z.string().max(1000).optional().nullable(),
   publicReplyMessages: z.array(z.string().max(1000)).max(10).optional(),
+  aiRepliesEnabled: z.boolean().optional(),
+  aiReplyInstructions: z.string().trim().max(1000).optional(),
+  lookbackDays: z.number().int().min(1).max(3650).optional().nullable(),
+  oldCommentReply: z.string().trim().max(1000).optional(),
   isActive: z.boolean().optional(),
   wholeWordMatch: z.boolean().optional(),
   reportShareEnabled: z.boolean().optional(),
@@ -414,6 +422,10 @@ export async function POST(request: NextRequest) {
       publicReplyMessage: parsed.data.publicReplyEnabled
         ? publicReplyList[0] ?? parsed.data.publicReplyMessage ?? null
         : null,
+      aiRepliesEnabled: parsed.data.aiRepliesEnabled,
+      aiReplyInstructions: parsed.data.aiReplyInstructions,
+      lookbackDays: parsed.data.lookbackDays,
+      oldCommentReply: parsed.data.oldCommentReply,
       isActive: parsed.data.isActive,
       wholeWordMatch: parsed.data.wholeWordMatch,
       workspaceId,

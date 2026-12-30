@@ -34,6 +34,9 @@ export interface ProcessCommentJob {
   // from. Campaigns are bound to that post, so both ids have to be matched.
   originalMediaId?: string;
   requeueAttempt?: number;
+  // When the comment was posted, in ms since epoch. Only the sweep sets it;
+  // webhook comments are new. Past the private-reply window the DM is skipped.
+  commentedAt?: number;
   // Set when pacing (COMMENT_DM_MAX_PER_HOUR) held the comment: the send slot
   // it was scheduled for, in ms since epoch. Arriving at it sends right away.
   slotAt?: number;

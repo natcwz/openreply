@@ -304,6 +304,12 @@ export default function CampaignsPage() {
             {t("Import")}
           </Link>
           <Link
+            href="/campaigns/new?existing=1"
+            className="flex-1 rounded border border-border px-4 py-2 text-center text-sm font-medium text-muted hover:text-foreground sm:flex-none"
+          >
+            {t("Reply to existing comments")}
+          </Link>
+          <Link
             href="/campaigns/new"
             className="flex-1 rounded bg-accent px-4 py-2 text-center text-sm font-medium text-white hover:bg-accent-hover sm:flex-none"
           >

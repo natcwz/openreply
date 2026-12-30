@@ -4,7 +4,14 @@ import {
   isConfirmedSendRejection,
   isDeliveryUnconfirmed,
 } from "@/lib/instagram/delivery-errors";
-import { claimCommentDelivery, MAX_COMMENT_SEND_ATTEMPTS } from "./comment-delivery";
+import {
+  claimCommentDelivery,
+  isPastPrivateReplyWindow,
+  lookbackMs,
+  publicReplyPool,
+  MAX_COMMENT_SEND_ATTEMPTS,
+} from "./comment-delivery";
+import { campaignAiSettings, personalizeReply } from "@/lib/ai/personalize-reply";
 import { createHash } from "node:crypto";
 import { UnrecoverableError, Worker, type Job } from "bullmq";
 import {
@@ -397,6 +404,7 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
     originalMediaId,
   } = job.data;
   const requeueAttempt = job.data.requeueAttempt ?? 0;
+  const dmExpired = isPastPrivateReplyWindow(job.data.commentedAt);
 
   const automations = await prisma.automation.findMany({
     where: {
@@ -449,6 +457,15 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
       continue;
     }
 
+    // Another campaign on this post may look back further than this one, and
+    // its sweep queued the comment. The extra day covers DMs held by pacing.
+    if (
+      job.data.commentedAt &&
+      Date.now() - job.data.commentedAt > lookbackMs(automation.lookbackDays) + 24 * 60 * 60 * 1000
+    ) {
+      continue;
+    }
+
     const existingLog = await prisma.dmLog.findUnique({
       where: {
         automationId_commentId: {
@@ -467,8 +484,12 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
     }
 
     const alreadyDmd = existingLog?.status === "SENT";
+    const replyPool = publicReplyPool(
+      automation,
+      dmExpired && !alreadyDmd && !existingLog?.dmDeliveryUnconfirmed
+    );
     const alreadyPublicReplied = Boolean(existingLog?.publicReplySentAt);
-    const needsDm = !alreadyDmd && !existingLog?.dmDeliveryUnconfirmed &&
+    const needsDm = !dmExpired && !alreadyDmd && !existingLog?.dmDeliveryUnconfirmed &&
       (existingLog?.attempts ?? 0) < MAX_COMMENT_SEND_ATTEMPTS;
 
     // Skip only when there is genuinely nothing left to do. A comment whose DM
@@ -477,7 +498,7 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
     if (existingLog?.status === "SKIPPED_PLAN_LIMIT") continue;
     if (
       !needsDm &&
-      (alreadyPublicReplied || existingLog?.publicReplyDeliveryUnconfirmed || !automation.publicReplyEnabled)
+      (alreadyPublicReplied || existingLog?.publicReplyDeliveryUnconfirmed || replyPool.length === 0)
     ) {
       continue;
     }
@@ -552,7 +573,13 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
         instagramAccountId: automation.instagramAccountId,
         commenterId, commenterName, commentText, commentId,
         matchedKeyword: matchResult.matchedKeyword,
-        status: "PENDING",
+        ...(dmExpired
+          ? {
+              status: "SKIPPED_TOO_OLD" as const,
+              errorMessage:
+                "Comment is over 7 days old, so Instagram no longer allows a DM; public reply only",
+            }
+          : { status: "PENDING" as const }),
       },
       update: {},
     });
@@ -560,23 +587,26 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
     // Public reply leg — decoupled from the DM and posted first so a DM failure
     // (e.g. a non-follower whose messaging is restricted) never suppresses it.
     // Idempotent across retries via publicReplySentAt.
-    const replyPool =
-      automation.publicReplyMessages.length > 0
-        ? automation.publicReplyMessages
-        : automation.publicReplyMessage
-          ? [automation.publicReplyMessage]
-          : [];
-    if (
-      automation.publicReplyEnabled &&
+    // Written before the claim: a crash after it would leave the reply marked
+    // unconfirmed, and it would never be sent.
+    const publicTemplate =
       replyPool.length > 0 &&
       !existingLog?.publicReplySentAt &&
-      !existingLog?.publicReplyDeliveryUnconfirmed &&
+      !existingLog?.publicReplyDeliveryUnconfirmed
+        ? await personalizeReply({
+            settings: campaignAiSettings(automation.workspace, automation),
+            template: replyPool[Math.floor(Math.random() * replyPool.length)],
+            commentText,
+            channel: "public",
+          })
+        : null;
+    if (
+      publicTemplate !== null &&
       await claimCommentDelivery(automation.id, commentId, "public")
     ) {
       try {
-        const chosen = replyPool[Math.floor(Math.random() * replyPool.length)];
         const publicReply = renderMessageWithTracking({
-          message: chosen,
+          message: publicTemplate,
           commenterName,
           trackedLinks: automation.trackedLinks,
         });
@@ -605,7 +635,17 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
                 commentId,
               },
             },
-            data: { publicReplyError: formatError(classifySendError(error)), publicReplyDeliveryUnconfirmed: !isConfirmedSendRejection(error) },
+            data: {
+              publicReplyError: formatError(classifySendError(error)),
+              publicReplyDeliveryUnconfirmed: !isConfirmedSendRejection(error),
+              // With no DM to send, `attempts` counts public replies Instagram
+              // refused, so the sweep gives up on e.g. a hidden comment.
+              // Throttling and an expired token are not the comment's fault.
+              ...(dmExpired &&
+              !(error instanceof RateLimitError || error instanceof TokenExpiredError)
+                ? { attempts: { increment: 1 } }
+                : {}),
+            },
           })
           .catch(() => {});
       }
@@ -726,6 +766,20 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
           : alreadyFollows !== true;
     }
 
+    // The first DM this comment gets, adapted to what was said. Written before
+    // the claim, for the same reason as the public reply.
+    const dmTemplate = await personalizeReply({
+      settings: campaignAiSettings(automation.workspace, automation),
+      template: useOpeningDm
+        ? (automation.openingDmMessage as string)
+        : sendFollowPrompt
+          ? automation.followPromptMessage ||
+            "quick favor before i send your link. i don't make any money from this, it's free. if you want to support me, just don't unfollow after, and star the repo on github if it helps you. tap the button once you're following and i'll send it over"
+          : automation.dmMessage,
+      commentText,
+      channel: "dm",
+    });
+
     let claimed;
     try {
       claimed = await claimCommentDelivery(automation.id, commentId, "dm");
@@ -743,7 +797,7 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
     try {
       if (useOpeningDm) {
         const openingText = renderMessageWithTracking({
-          message: automation.openingDmMessage as string,
+          message: dmTemplate,
           commenterName,
           trackedLinks: [],
         });
@@ -760,9 +814,7 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
         });
       } else if (sendFollowPrompt) {
         const promptText = renderMessageWithoutLink({
-          message:
-            automation.followPromptMessage ||
-            "quick favor before i send your link. i don't make any money from this, it's free. if you want to support me, just don't unfollow after, and star the repo on github if it helps you. tap the button once you're following and i'll send it over",
+          message: dmTemplate,
           commenterName,
         });
         await sendPrivateReplyWithButton({
@@ -778,7 +830,7 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
         // Try button template first; if Meta rejects it, fall back to inline links.
         const bodyText =
           renderMessageWithoutLink({
-            message: automation.dmMessage,
+            message: dmTemplate,
             commenterName,
           }) || "Here's your link:";
         const buttons = buildLinkButtons(
@@ -807,7 +859,7 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
             formatError(buttonError)
           );
           const fallbackMessage = buildInlineLinkFallback(
-            automation.dmMessage,
+            dmTemplate,
             commenterName,
             automation.trackedLinks,
             bodyText,
@@ -827,7 +879,7 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
         }
       } else {
         const dmMessage = renderMessageWithTracking({
-          message: automation.dmMessage,
+          message: dmTemplate,
           commenterName,
           trackedLinks: automation.trackedLinks,
           recipientToken: hashRecipientId(commenterId),
@@ -1285,12 +1337,29 @@ async function processPostback(job: Job<ProcessPostbackJob>): Promise<void> {
   }
 
   try {
+    // A tap carries no comment text; use this person's latest comment on the
+    // campaign, so the link message fits it like the first DM did.
+    const comment = await prisma.dmLog.findFirst({
+      where: {
+        automationId: automation.id,
+        commenterId: userId,
+        commentId: { not: dedupeId },
+      },
+      orderBy: { createdAt: "desc" },
+      select: { commentText: true },
+    });
+    const dmMessage = await personalizeReply({
+      settings: campaignAiSettings(automation.workspace, automation),
+      template: automation.dmMessage,
+      commentText: comment?.commentText,
+      channel: "dm",
+    });
     const delivered = await sendPostbackOnce({
       operationId,
       send: () =>
         sendRevealDirectMessage({
           accessToken: accessToken,
-          automation: automation,
+          automation: { ...automation, dmMessage },
           userId: userId,
           commenterName: commenterName,
           context: "postback",

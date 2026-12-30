@@ -2,6 +2,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 const {
   mockPrisma,
+  mockPersonalizeReply,
+  mockSendCommentReply,
   mockSendPrivateReply,
   mockSendPrivateReplyWithLinkButton,
   mockSendPrivateReplyWithButton,
@@ -43,6 +45,8 @@ const {
       create: vi.fn(),
     },
   },
+  mockPersonalizeReply: vi.fn(),
+  mockSendCommentReply: vi.fn(),
   mockSendPrivateReply: vi.fn(),
   mockSendPrivateReplyWithLinkButton: vi.fn(),
   mockSendPrivateReplyWithButton: vi.fn(),
@@ -75,7 +79,7 @@ vi.mock("@/lib/meta/client", () => ({
   sendDirectMessageWithButton: mockSendDirectMessageWithButton,
   sendDirectMessage: mockSendDirectMessage,
   sendDirectMessageWithLinkButton: mockSendDirectMessageWithLinkButton,
-  sendCommentReply: vi.fn(),
+  sendCommentReply: mockSendCommentReply,
   MetaApiError: class MetaApiError extends Error {
     code: number;
     constructor(
@@ -95,6 +99,11 @@ vi.mock("@/lib/meta/client", () => ({
   RateLimitError: class RateLimitError extends Error {
     name = "RateLimitError";
   },
+}));
+
+vi.mock("@/lib/ai/personalize-reply", () => ({
+  personalizeReply: mockPersonalizeReply,
+  campaignAiSettings: (_workspace: unknown, campaign: { id: string }) => ({ campaign: campaign.id }),
 }));
 
 vi.mock("@/lib/meta/oauth", () => ({
@@ -235,6 +244,8 @@ function createMockPostbackJob(
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mockPersonalizeReply.mockImplementation(async ({ template }) => template);
+  mockSendCommentReply.mockReset().mockResolvedValue({ id: "reply_001" });
   mockPrisma.postbackDelivery.create.mockReset().mockResolvedValue({});
   mockPrisma.postbackDelivery.delete.mockReset().mockResolvedValue({});
 
@@ -315,6 +326,118 @@ const META_AUTH = expect.objectContaining({
   accessToken: "decrypted_token",
   unifiedLogin: false,
 });
+describe("DM Worker — comments past the 7-day DM window", () => {
+  const oldJob = () =>
+    createMockJob({ ...mockJobData, commentedAt: Date.now() - 8 * 86_400_000 });
+  beforeEach(() => {
+    mockPrisma.automation.findMany.mockResolvedValue([
+      { ...mockAutomation, lookbackDays: 30, publicReplyEnabled: true, publicReplyMessages: ["Thanks!"] },
+    ]);
+  });
+
+  it("posts the reply for older comments, even with public replies off", async () => {
+    mockPrisma.automation.findMany.mockResolvedValue([
+      { ...mockAutomation, lookbackDays: 30, oldCommentReply: "Comment again!", publicReplyMessages: [] },
+    ]);
+    await getProcessor()(oldJob());
+    expect(mockSendCommentReply.mock.calls[0][2]).toBe("Comment again!");
+    expect(mockSendPrivateReply).not.toHaveBeenCalled();
+  });
+
+  it("leaves out campaigns that do not look back that far", async () => {
+    mockPrisma.automation.findMany.mockResolvedValue([
+      { ...mockAutomation, lookbackDays: null, publicReplyEnabled: true, publicReplyMessages: ["Thanks!"] },
+    ]);
+    await getProcessor()(oldJob());
+    await getProcessor()(
+      createMockJob({ ...mockJobData, commentedAt: Date.now() - 5 * 86_400_000 })
+    );
+    expect(mockSendCommentReply).not.toHaveBeenCalled();
+    expect(mockSendPrivateReply).not.toHaveBeenCalled();
+  });
+
+  it("posts the public reply and never tries the DM", async () => {
+    await getProcessor()(oldJob());
+
+    expect(mockSendCommentReply).toHaveBeenCalledWith(META_AUTH, "comment_555", "Thanks!");
+    expect(mockSendPrivateReply).not.toHaveBeenCalled();
+    expect(mockReserveDMSlot).not.toHaveBeenCalled();
+    expect(mockPrisma.dmLog.upsert.mock.calls[0][0].create.status).toBe("SKIPPED_TOO_OLD");
+  });
+
+  it("still sends both within the window", async () => {
+    await getProcessor()(
+      createMockJob({ ...mockJobData, commentedAt: Date.now() - 6 * 86_400_000 })
+    );
+    expect(mockSendCommentReply).toHaveBeenCalledOnce();
+    expect(mockSendPrivateReply).toHaveBeenCalledOnce();
+  });
+
+  it("counts a refused reply, but not a throttled one", async () => {
+    mockSendCommentReply.mockRejectedValueOnce(
+      new MetaApiError(100, undefined, undefined, "hidden comment")
+    );
+    await getProcessor()(oldJob());
+    mockSendCommentReply.mockRejectedValueOnce(new RateLimitError("slow down"));
+    await getProcessor()(oldJob());
+
+    const [refused, throttled] = mockPrisma.dmLog.update.mock.calls.map(([a]) => a.data);
+    expect(refused.attempts).toEqual({ increment: 1 });
+    expect(throttled).not.toHaveProperty("attempts");
+  });
+});
+
+describe("DM Worker — AI replies", () => {
+  beforeEach(() => {
+    mockPersonalizeReply.mockImplementation(
+      async ({ template, channel }) => `[${channel}] ${template}`
+    );
+  });
+
+  it("adapts the public reply and the DM to the comment", async () => {
+    mockPrisma.automation.findMany.mockResolvedValue([
+      { ...mockAutomation, publicReplyEnabled: true, publicReplyMessages: ["Thanks!"] },
+    ]);
+    await getProcessor()(createMockJob());
+
+    expect(mockSendCommentReply.mock.calls[0][2]).toBe("[public] Thanks!");
+    expect(mockSendPrivateReply.mock.calls[0][3]).toMatch(/^\[dm\] Hey commenter_user!/);
+    for (const [args] of mockPersonalizeReply.mock.calls)
+      expect(args).toMatchObject({
+        commentText: mockJobData.commentText,
+        settings: { campaign: mockAutomation.id },
+      });
+  });
+
+  it("adapts the opening DM when there is one", async () => {
+    mockPrisma.automation.findMany.mockResolvedValue([
+      {
+        ...mockAutomation,
+        openingDmEnabled: true,
+        openingDmMessage: "Want it?",
+        openingDmButtonLabel: "Yes",
+      },
+    ]);
+    await getProcessor()(createMockJob());
+    expect(mockSendPrivateReplyWithButton.mock.calls[0][3]).toBe("[dm] Want it?");
+  });
+
+  it("adapts the message after a button tap to the original comment", async () => {
+    mockPrisma.automation.findFirst.mockResolvedValue(mockAutomation);
+    mockPrisma.dmLog.findFirst.mockResolvedValue({
+      commenterName: "commenter_user",
+      commentText: "is it vegan?",
+    });
+    await getProcessor()(createMockPostbackJob());
+
+    expect(mockPersonalizeReply.mock.calls[0][0]).toMatchObject({
+      commentText: "is it vegan?",
+      settings: { campaign: mockAutomation.id },
+    });
+    expect(mockSendDirectMessage.mock.calls[0][3]).toMatch(/^\[dm\] /);
+  });
+});
+
 describe("DM Worker — comments left on an ad", () => {
   it("also matches the organic post the ad was created from", async () => {
     const processor = getProcessor();

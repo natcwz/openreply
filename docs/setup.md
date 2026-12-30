@@ -128,7 +128,44 @@ Optional, for tuning the polling reconciler (defaults are fine to start):
 | --- | --- | --- |
 | `COMMENT_POLL_INTERVAL_MS` | `300000` | How often the worker sweeps for missed comments (5 min). |
 | `COMMENT_POLL_MAX_PER_SWEEP` | `30` | Max new comments each campaign acts on per sweep. Keep it conservative; higher gets closer to Instagram's rate limits. |
-| `COMMENT_POLL_LOOKBACK_HOURS` | `72` | How far back a sweep considers comments. |
+| `COMMENT_POLL_LOOKBACK_HOURS` | `72` | How far back a sweep considers comments. See [Answering old comments](#answering-old-comments). |
+| `COMMENT_POLL_MAX_COMMENTS` | `800` | Newest comments read per post on each sweep. |
+
+### Answering old comments
+
+On the Campaigns page, press **Reply to existing comments**, or turn on **also reply to comments already on the post** in any campaign. Choose how far back to go, write the reply for older comments, and press **Find these comments** to see how many there are and preview the AI's replies. Nothing is sent until you go live.
+
+- Up to 7 days old: public reply and DM, as usual.
+- Over 7 days old: only the campaign's public reply for older comments, because Instagram refuses the DM. DM Logs shows them as "Too old for a DM".
+
+Each campaign only answers comments inside its own look back. Campaigns with this off use `COMMENT_POLL_LOOKBACK_HOURS`; if you raise that past 7 days, they answer older comments with their usual public reply, or not at all when they have none.
+
+Public replies are not paced by `COMMENT_DM_MAX_PER_HOUR`, so lower `COMMENT_POLL_MAX_PER_SWEEP` while you catch up. `5` is about 60 public replies an hour per post. Raise `COMMENT_POLL_MAX_COMMENTS` only if a post has more than 800 comments in the period. Each sweep reads them all again, so turn the look back off once you have caught up. "Any post" campaigns only cover the 10 most recent posts.
+
+## AI replies
+
+Optional, and off until an owner or admin turns it on. Each reply is adapted to the comment it answers, using your campaign message as the template. This covers public replies, the first DM, and the message sent after a button tap. Replies to inbound DMs and Story replies, the follow-up, and repeated follow prompts use your text as written.
+
+1. Set up a connection with one of the variables below, for both the web app and the worker, and restart them.
+2. Open **AI replies** in the dashboard. Choose the connection, describe your tone, try a sample comment, then turn it on and save. The settings apply to every campaign in the workspace.
+3. Optional: in a campaign's form, under **AI replies**, turn AI off for that campaign, or add instructions and facts that only apply to it. You can preview its messages there.
+
+| Variable | Default | What it does |
+| --- | --- | --- |
+| `ANTHROPIC_API_KEY` | unset | Makes the API key connection available. |
+| `AI_ALLOW_CLAUDE_PLAN` | unset | `true` makes the Claude plan connection available. |
+| `AI_REPLY_MODEL` | `claude-haiku-5-5` | The Claude model to use. |
+
+The comment text, your template and your instructions are sent to Anthropic. Links and `{username}` must come back exactly as you wrote them. If the AI fails, takes too long, adds a link or @mention, or writes too much, your original message is sent instead.
+
+### Using your Claude plan instead of an API key
+
+With this connection, OpenReply runs the installed `claude` command (Claude Code), signed in to your Claude plan.
+
+- Run the web app and the worker on a machine where `claude` is installed and signed in. The Docker image does not include it.
+- Use it only for your own account. Anthropic does not allow serving other people through your plan, so leave it off if anyone else uses your instance: every workspace could choose it. See [Claude Code's terms](https://code.claude.com/docs/en/legal-and-compliance).
+- If the command fails, for example at a usage limit, your original messages are sent.
+- Each reply takes a few seconds longer than with an API key.
 
 Optional, for busy posts:
 
