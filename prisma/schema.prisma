@@ -235,6 +235,11 @@ model Automation {
   // Public reply for looked-back comments too old for a DM. Empty uses the
   // usual public replies.
   oldCommentReply String @default("")
+  // One more public reply for comments that were already answered. The date is
+  // when the owner asked: only comments answered before it get one, once each.
+  // Null is off; a new date starts a new round.
+  answeredReply      String    @default("")
+  answeredReplySince DateTime?
   isActive       Boolean @default(true)
   wholeWordMatch Boolean @default(true)
   reportShareSlug    String? @unique
@@ -248,10 +253,30 @@ model Automation {
   dmLogs           DmLog[]
   trackedLinks     TrackedLink[]
   linkClicks       LinkClick[]
+  commentFollowUps CommentFollowUp[]
 
   @@index([workspaceId])
   @@index([instagramAccountId])
   @@index([postId])
+}
+
+/// A follow-up reply under a comment that was already answered.
+model CommentFollowUp {
+  id           String    @id @default(cuid())
+  automationId String
+  commentId    String
+  // The campaign's answeredReplySince when this was queued.
+  round        DateTime
+  attempts     Int       @default(0)
+  sentAt       DateTime?
+  // Claimed, or sent with an unknown outcome: never sent again.
+  unconfirmed  Boolean   @default(false)
+  errorMessage String?
+  createdAt    DateTime  @default(now())
+
+  automation Automation @relation(fields: [automationId], references: [id], onDelete: Cascade)
+
+  @@unique([automationId, commentId, round])
 }
 
 model DmLog {
@@ -416,6 +441,7 @@ enum DmStatus {
   SKIPPED_PLAN_LIMIT
   SKIPPED_NO_MATCH
   SKIPPED_TOO_OLD
+  SKIPPED_NO_DM
 }
 
 enum WebhookStatus {

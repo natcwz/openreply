@@ -27,7 +27,10 @@ const SAMPLE_COUNT = 5;
 const fail = (error: string, status: number) =>
   NextResponse.json({ success: false, error }, { status });
 
-/** The unanswered comments a campaign would reply to. Reads only; sends nothing. */
+/**
+ * The unanswered comments a campaign would reply to, and the answered ones it
+ * could follow up on. Reads only; sends nothing.
+ */
 export async function POST(request: Request) {
   const context = await getCurrentWorkspaceContext();
   if (!context) return fail("Unauthorized", 401);
@@ -57,22 +60,37 @@ export async function POST(request: Request) {
           select: { commentId: true },
         })
       : [];
+    const editing = automationId
+      ? await prisma.automation.findFirst({
+          where: { id: automationId, workspaceId: context.workspaceId },
+          select: { answeredReplySince: true },
+        })
+      : null;
     const answeredIds = new Set(answered.map((log) => log.commentId));
     // Oldest first, the order they are answered in.
-    const waiting = comments
-      .filter(
-        (c) =>
-          !answeredIds.has(c.id) &&
-          matchesCampaign(c, campaign, account.instagramId) &&
-          !hasOwnerReply(c, account.instagramId)
-      )
-      .sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp))
-      .map((c) => ({
-        id: c.id,
-        text: c.text ?? "",
-        username: c.from?.username ?? null,
-        tooOldForDm: isPastPrivateReplyWindow(Date.parse(c.timestamp)),
-      }));
+    const matching = comments
+      .filter((c) => matchesCampaign(c, campaign, account.instagramId))
+      .sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp));
+    const toSample = (c: (typeof matching)[number]) => ({
+      id: c.id,
+      text: c.text ?? "",
+      username: c.from?.username ?? null,
+      tooOldForDm: isPastPrivateReplyWindow(Date.parse(c.timestamp)),
+    });
+    const waiting = matching
+      .filter((c) => !answeredIds.has(c.id) && !hasOwnerReply(c, account.instagramId))
+      .map(toSample);
+    const replied = matching.filter((c) => hasOwnerReply(c, account.instagramId));
+    const followedUp = editing?.answeredReplySince
+      ? await prisma.commentFollowUp.count({
+          where: {
+            automationId,
+            round: editing.answeredReplySince,
+            sentAt: { not: null },
+            commentId: { in: replied.map((c) => c.id) },
+          },
+        })
+      : 0;
     return NextResponse.json({
       success: true,
       data: {
@@ -81,6 +99,9 @@ export async function POST(request: Request) {
         // Only the newest comments up to the limit are ever read.
         truncatedAt: comments.length >= MAX_COMMENTS_PER_POST ? MAX_COMMENTS_PER_POST : null,
         samples: waiting.slice(0, SAMPLE_COUNT),
+        answered: replied.length,
+        followedUp,
+        answeredSamples: replied.slice(0, SAMPLE_COUNT).map(toSample),
       },
     });
   } catch (error) {

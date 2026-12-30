@@ -10,7 +10,8 @@
  * that campaign's post, only at recent comments, and acts on a comment ONLY when
  * both are true:
  *   1. the comment matches the campaign keyword, and
- *   2. the account owner has not already replied to it.
+ *   2. the account owner has not already replied to it, unless the owner asked
+ *      for a follow-up on answered comments (one each, see queueFollowUps).
  * The reply check reads the comment's actual replies on Instagram, so a comment
  * you (or the tool) already answered is skipped — the poll never re-touches
  * handled comments. Each sweep is capped so it can never flood the comment API
@@ -25,7 +26,9 @@
  * filter on the account to widen results.
  */
 
+import { ANSWERED_COMMENT_JOB_NAME } from "@/lib/queue/answered-comment";
 import {
+  hasDm,
   isPastPrivateReplyWindow,
   lookbackMs,
   publicReplyPool,
@@ -61,6 +64,7 @@ interface SweepStat {
   matched: number;
   alreadyReplied: number;
   enqueued: number;
+  followUps: number;
   errors: string[];
 }
 
@@ -93,6 +97,17 @@ export function hasOwnerReply(comment: InstagramComment, ownerId: string): boole
   return (comment.replies?.data ?? []).some((r) => r.from?.id === ownerId);
 }
 
+/** Whether the owner replied before a moment. An undated reply does not count. */
+export function wasAnsweredBefore(
+  comment: InstagramComment,
+  ownerId: string,
+  before: Date
+): boolean {
+  return (comment.replies?.data ?? []).some(
+    (r) => r.from?.id === ownerId && Date.parse(r.timestamp ?? "") < before.getTime()
+  );
+}
+
 /** One reconciliation pass across every active campaign. */
 export async function reconcileComments(): Promise<void> {
   const automations = await prisma.automation.findMany({
@@ -105,11 +120,14 @@ export async function reconcileComments(): Promise<void> {
       matchAnyWord: true,
       keywords: true,
       wholeWordMatch: true,
+      dmMessage: true,
       publicReplyEnabled: true,
       publicReplyMessage: true,
       publicReplyMessages: true,
       lookbackDays: true,
       oldCommentReply: true,
+      answeredReply: true,
+      answeredReplySince: true,
       workspaceId: true,
       instagramAccount: {
         select: {
@@ -140,6 +158,7 @@ export async function reconcileComments(): Promise<void> {
         matched: 0,
         alreadyReplied: 0,
         enqueued: 0,
+        followUps: 0,
         errors: [errMessage(error)],
       })
     );
@@ -160,11 +179,14 @@ async function sweepCampaign({
     matchAnyWord: boolean;
     keywords: string[];
     wholeWordMatch: boolean;
+    dmMessage: string;
     publicReplyEnabled: boolean;
     publicReplyMessage: string | null;
     publicReplyMessages: string[];
     lookbackDays: number | null;
     oldCommentReply: string;
+    answeredReply: string;
+    answeredReplySince: Date | null;
     instagramAccount: {
       id: string;
       instagramId: string;
@@ -188,6 +210,7 @@ async function sweepCampaign({
     matched: 0,
     alreadyReplied: 0,
     enqueued: 0,
+    followUps: 0,
     errors: [],
   };
 
@@ -226,6 +249,7 @@ async function sweepCampaign({
   if (mediaIds.length === 0) return stat;
 
   const queue = getDMQueue();
+  const isPublicOnly = (c: InstagramComment) => isExpired(c) || !hasDm(automation);
 
   for (const mediaId of mediaIds) {
     let comments: InstagramComment[];
@@ -244,8 +268,9 @@ async function sweepCampaign({
     // Keep only comments that (a) aren't the account's own, (b) match the
     // keyword, and (c) have no reply from the account owner yet.
     const needsAction = comments.filter((c) => {
-      // Too old for a DM and no public reply to post: nothing to send.
-      if (isExpired(c) && publicReplyPool(automation, true).length === 0) return false;
+      // No DM to send (too old, or the campaign has none) and no public reply
+      // to post: nothing to send.
+      if (isPublicOnly(c) && publicReplyPool(automation, isExpired(c)).length === 0) return false;
       if (!matchesCampaign(c, automation, account.instagramId)) return false;
       stat.matched += 1;
 
@@ -255,15 +280,13 @@ async function sweepCampaign({
       }
       return true;
     });
-    if (needsAction.length === 0) continue;
-
     // Second guard against races: skip comments this campaign has already fully
     // handled. "Fully handled" depends on the campaign: if it posts a public
     // reply, the completion signal is publicReplySentAt (a DM alone is not
     // enough — the reply still has to land); otherwise a SENT DM is enough. This
     // is what lets a comment whose DM sent but whose public reply failed come
     // back and retry the reply.
-    const logs = await prisma.dmLog.findMany({
+    const logs = needsAction.length === 0 ? [] : await prisma.dmLog.findMany({
       where: {
         automationId: automation.id,
         commentId: { in: needsAction.map((c) => c.id) },
@@ -275,16 +298,18 @@ async function sweepCampaign({
       },
     });
     const expiredIds = new Set(needsAction.filter(isExpired).map((c) => c.id));
+    const publicOnlyIds = new Set(needsAction.filter(isPublicOnly).map((c) => c.id));
     const handledSet = new Set(logs.filter((log) => {
       const expired = expiredIds.has(log.commentId);
-      const dmStopped = expired || log.status === "SENT" || log.status === "SKIPPED_PLAN_LIMIT" ||
+      const publicOnly = publicOnlyIds.has(log.commentId);
+      const dmStopped = publicOnly || log.status === "SENT" || log.status === "SKIPPED_PLAN_LIMIT" ||
         log.dmDeliveryUnconfirmed || log.attempts >= MAX_COMMENT_SEND_ATTEMPTS ||
         (log.status === "FAILED" && hasLegacyUnconfirmedDelivery(log.errorMessage));
       // Someone who got the DM in time must not get the older-comment reply too.
       const missedDm = expired && log.status !== "SENT" && !log.dmDeliveryUnconfirmed;
       const replyStopped = publicReplyPool(automation, missedDm).length === 0 ||
         log.publicReplySentAt || log.publicReplyDeliveryUnconfirmed ||
-        (expired && log.attempts >= MAX_COMMENT_SEND_ATTEMPTS);
+        (publicOnly && log.attempts >= MAX_COMMENT_SEND_ATTEMPTS);
       return dmStopped && replyStopped;
     }).map((log) => log.commentId));
 
@@ -321,9 +346,73 @@ async function sweepCampaign({
       });
       stat.enqueued += 1;
     }
+
+    // Unanswered comments come first; follow-ups share what is left of the cap.
+    stat.followUps += await queueFollowUps({
+      automation,
+      comments,
+      mediaId,
+      max: MAX_NEW_PER_SWEEP - fresh.length,
+    });
   }
 
   return stat;
+}
+
+/**
+ * Queue one more public reply for matching comments that were answered before
+ * the owner asked for a follow-up, by hand or by a campaign. Comments answered
+ * later are left alone, so nobody gets a reply and a follow-up back to back.
+ */
+async function queueFollowUps({
+  automation,
+  comments,
+  mediaId,
+  max,
+}: {
+  automation: Parameters<typeof sweepCampaign>[0]["automation"];
+  comments: InstagramComment[];
+  mediaId: string;
+  max: number;
+}): Promise<number> {
+  const { answeredReplySince: round, instagramAccount: account } = automation;
+  if (!round || !automation.answeredReply || max <= 0) return 0;
+
+  const answered = comments.filter(
+    (c) =>
+      matchesCampaign(c, automation, account.instagramId) &&
+      wasAnsweredBefore(c, account.instagramId, round)
+  );
+  if (answered.length === 0) return 0;
+
+  const rows = await prisma.commentFollowUp.findMany({
+    where: { automationId: automation.id, round, commentId: { in: answered.map((c) => c.id) } },
+    select: { commentId: true, sentAt: true, unconfirmed: true, attempts: true },
+  });
+  const done = new Set(
+    rows
+      .filter((r) => r.sentAt || r.unconfirmed || r.attempts >= MAX_COMMENT_SEND_ATTEMPTS)
+      .map((r) => r.commentId)
+  );
+  const due = answered
+    .filter((c) => !done.has(c.id))
+    .sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp))
+    .slice(0, max);
+
+  for (const c of due) {
+    // No jobId, as above: the row the worker claims is what prevents repeats.
+    await getDMQueue().add(ANSWERED_COMMENT_JOB_NAME, {
+      instagramAccountId: account.instagramId,
+      accountConnectionId: account.id,
+      automationId: automation.id,
+      commentId: c.id,
+      commentText: c.text ?? "",
+      commenterName: c.from?.username,
+      mediaId,
+      round: round.getTime(),
+    });
+  }
+  return due.length;
 }
 
 /**
@@ -366,7 +455,7 @@ async function recordSweep(
   stat: SweepStat
 ): Promise<void> {
   // Only log when something happened or something went wrong.
-  if (stat.enqueued === 0 && stat.errors.length === 0) return;
+  if (stat.enqueued === 0 && stat.followUps === 0 && stat.errors.length === 0) return;
 
   await prisma.operationalEvent
     .create({
@@ -374,7 +463,7 @@ async function recordSweep(
         workspaceId,
         source: "SYSTEM",
         level: stat.errors.length > 0 ? "WARNING" : "INFO",
-        message: `Comment sweep "${stat.campaign}" [${stat.keywords}]: ${stat.enqueued} enqueued, ${stat.matched} matched, ${stat.alreadyReplied} already replied`,
+        message: `Comment sweep "${stat.campaign}" [${stat.keywords}]: ${stat.enqueued} enqueued, ${stat.matched} matched, ${stat.alreadyReplied} already replied, ${stat.followUps} follow-ups`,
         payload: { ...stat },
       },
     })

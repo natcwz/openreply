@@ -539,6 +539,20 @@
   "Pick the old post.": "選擇舊貼文。",
   "Choose the words to look for, or any word to answer everyone.": "選擇要尋找的字詞，或選任何字詞以回覆所有人。",
   "Under “Comments you already have”, write the reply for older comments and check what the AI will say.": "在「現有的留言」撰寫給較舊留言的回覆，並檢查 AI 會怎麼說。",
-  "Write the DM for recent and new comments, then press Go Live.": "撰寫給近期與新留言的私訊，然後啟用活動。",
-  "If you ask them to comment again, tell them to include “{word}”, so they get the DM.": "若請他們再次留言，請提醒要包含「{word}」，才會收到私訊。"
+  "If you ask them to comment again, tell them to include “{word}”, so they get the DM.": "若請他們再次留言，請提醒要包含「{word}」，才會收到私訊。",
+  "Add a DM for recent and new comments if you want one, then press Go Live.": "如有需要，可為近期與新留言加上私訊，然後啟用活動。",
+  "Optional: leave it empty to only reply publicly, to new comments too.": "選填：留空則只會公開回覆，新留言也一樣。",
+  "Your DM options need a DM. Write one, or turn those options off.": "你開啟的私訊選項需要私訊內容。請填寫，或關閉這些選項。",
+  "Write at least one reply: a public reply, a DM or a follow-up.": "請至少填寫一則回覆：公開回覆、私訊或後續回覆。",
+  "Write the follow-up for comments you already answered.": "請填寫給已回覆留言的後續回覆。",
+  "Also follow up on comments I already answered": "也對我已回覆的留言再次回覆",
+  "Follow-up to answered comments": "已回覆留言的後續回覆",
+  "e.g. Did you get a chance to try it? Tell me how it went!": "例如：試過了嗎？告訴我效果如何！",
+  "Each one gets this as one more public reply, with no DM. Comments answered after you save are left alone.": "每則留言會再收到一則公開回覆，不會傳送私訊。儲存後才回覆的留言不受影響。",
+  "Now following up on comments answered before {date}.": "目前對 {date} 之前已回覆的留言進行後續回覆。",
+  "Start again when I save, so everyone answered so far gets another follow-up": "儲存時重新開始，讓目前所有已回覆的留言再收到一則後續回覆",
+  "Already answered: {count}. Followed up so far: {done}.": "已回覆：{count}。目前已後續回覆：{done}。",
+  "Replies start when you go live, oldest first and a few at a time. Follow-ups go out after the unanswered comments.": "啟用後會從最舊的留言開始，每次回覆幾則。未回覆的留言處理完後才會傳送後續回覆。",
+  "Public reply only": "僅公開回覆",
+  "No DM. This campaign only replies publicly.": "沒有私訊。此活動只會公開回覆。"
 }

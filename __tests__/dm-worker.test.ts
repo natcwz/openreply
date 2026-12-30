@@ -41,6 +41,7 @@ const {
     instagramAccount: {
       findUnique: vi.fn(),
     },
+    commentFollowUp: { upsert: vi.fn(), updateMany: vi.fn() },
     operationalEvent: {
       create: vi.fn(),
     },
@@ -326,6 +327,94 @@ const META_AUTH = expect.objectContaining({
   accessToken: "decrypted_token",
   unifiedLogin: false,
 });
+describe("DM Worker — campaigns without a DM", () => {
+  it("posts the public reply and sends no DM", async () => {
+    mockPrisma.automation.findMany.mockResolvedValue([
+      { ...mockAutomation, dmMessage: "", publicReplyEnabled: true, publicReplyMessages: ["Thanks!"] },
+    ]);
+    await getProcessor()(createMockJob());
+    expect(mockSendCommentReply).toHaveBeenCalledOnce();
+    expect(mockSendPrivateReply).not.toHaveBeenCalled();
+    expect(mockReserveDMSlot).not.toHaveBeenCalled();
+    expect(mockPrisma.dmLog.upsert.mock.calls[0][0].create.status).toBe("SKIPPED_NO_DM");
+  });
+
+  it("uses the older-comment reply when that is all it has", async () => {
+    mockPrisma.automation.findMany.mockResolvedValue([
+      { ...mockAutomation, dmMessage: "", lookbackDays: 30, oldCommentReply: "Hello!" },
+    ]);
+    await getProcessor()(createMockJob());
+    expect(mockSendCommentReply.mock.calls[0][2]).toBe("Hello!");
+  });
+
+  it("ignores a tap on a button sent before the DM was removed", async () => {
+    mockPrisma.automation.findFirst.mockResolvedValue({ ...mockAutomation, dmMessage: "" });
+    await getProcessor()(createMockPostbackJob());
+    expect(mockSendDirectMessage).not.toHaveBeenCalled();
+  });
+});
+
+describe("DM Worker — follow-ups on answered comments", () => {
+  const ROUND = new Date("2026-12-30T00:00:00.000Z");
+  const row = { sentAt: null, unconfirmed: false, attempts: 0 };
+  const run = () =>
+    getProcessor()({
+      ...createMockJob({ ...mockJobData, automationId: "auto_789", round: ROUND.getTime() }),
+      name: "process-answered-comment",
+    });
+  const lastUpdate = () => mockPrisma.commentFollowUp.updateMany.mock.calls.at(-1)![0].data;
+
+  beforeEach(() => {
+    mockPrisma.automation.findFirst.mockResolvedValue({
+      ...mockAutomation, answeredReply: "How did it go, {username}?", answeredReplySince: ROUND,
+    });
+    mockPrisma.commentFollowUp.upsert.mockReset().mockResolvedValue(row);
+    mockPrisma.commentFollowUp.updateMany.mockReset().mockResolvedValue({ count: 1 });
+  });
+
+  it("posts one public reply, no DM, and records it", async () => {
+    await run();
+    expect(mockSendCommentReply).toHaveBeenCalledExactlyOnceWith(
+      META_AUTH, "comment_555", expect.stringContaining("How did it go, ")
+    );
+    expect(mockSendPrivateReply).not.toHaveBeenCalled();
+    expect(mockPrisma.automation.findFirst.mock.calls[0][0].where).toEqual({
+      id: "auto_789", isActive: true, answeredReplySince: ROUND,
+    });
+    expect(lastUpdate()).toMatchObject({ sentAt: expect.any(Date), unconfirmed: false });
+  });
+
+  it.each([{ sentAt: new Date() }, { unconfirmed: true }, { attempts: 3 }])(
+    "leaves a finished comment alone: %j",
+    async (state) => {
+      mockPrisma.commentFollowUp.upsert.mockResolvedValue({ ...row, ...state });
+      await run();
+      expect(mockSendCommentReply).not.toHaveBeenCalled();
+    }
+  );
+
+  it("does nothing when turned off, or when another job claimed the comment", async () => {
+    mockPrisma.commentFollowUp.updateMany.mockResolvedValue({ count: 0 });
+    await run();
+    mockPrisma.automation.findFirst.mockResolvedValue(null);
+    await run();
+    expect(mockSendCommentReply).not.toHaveBeenCalled();
+  });
+
+  it("retries only what Instagram certainly refused, and does not count throttling", async () => {
+    mockSendCommentReply.mockRejectedValueOnce(new MetaApiError(100, undefined, undefined, "hidden"));
+    await run();
+    expect(lastUpdate()).toMatchObject({ unconfirmed: false, attempts: { increment: 1 } });
+    mockSendCommentReply.mockRejectedValueOnce(new RateLimitError("slow down"));
+    await run();
+    expect(lastUpdate()).toMatchObject({ unconfirmed: false });
+    expect(lastUpdate()).not.toHaveProperty("attempts");
+    mockSendCommentReply.mockRejectedValueOnce(new Error("socket hang up"));
+    await run();
+    expect(lastUpdate()).toMatchObject({ unconfirmed: true });
+  });
+});
+
 describe("DM Worker — comments past the 7-day DM window", () => {
   const oldJob = () =>
     createMockJob({ ...mockJobData, commentedAt: Date.now() - 8 * 86_400_000 });

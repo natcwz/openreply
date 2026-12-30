@@ -111,10 +111,10 @@ export interface InstagramComment {
     username?: string;
   };
   timestamp: string;
-  // Present when the comments query asks for replies{from}. Used to tell whether
+  // Present when the comments query asks for replies{from,timestamp}. Used to tell whether
   // the account owner has already replied to this comment.
   replies?: {
-    data?: { id: string; from?: { id: string; username?: string } }[];
+    data?: { id: string; from?: { id: string; username?: string }; timestamp?: string }[];
   };
 }
 
@@ -543,7 +543,7 @@ export async function getRecentMediaComments(
   const results: InstagramComment[] = [];
 
   const first = new URL(`${instagramGraphBase(auth)}/${mediaId}/comments`);
-  first.searchParams.set("fields", "id,text,timestamp,from,replies{from}");
+  first.searchParams.set("fields", "id,text,timestamp,from,replies{from,timestamp}");
   first.searchParams.set("order", "reverse_chronological");
   first.searchParams.set("limit", "50");
   first.searchParams.set("access_token", accessToken);

@@ -16,11 +16,20 @@ const PERIODS: Array<{ days: number; name: StaticMessageKey }> = [
   { days: ALL_COMMENTS_DAYS, name: "All comments" },
 ];
 
+type Sample = {
+  id: string;
+  text: string;
+  username: string | null;
+  tooOldForDm: boolean;
+};
 type Found = {
   recent: number;
   old: number;
   truncatedAt: number | null;
-  samples: Array<{ id: string; text: string; username: string | null; tooOldForDm: boolean }>;
+  samples: Sample[];
+  answered: number;
+  followedUp: number;
+  answeredSamples: Sample[];
 };
 type Preview = { reply?: string; problem?: string | null; busy?: boolean };
 
@@ -42,20 +51,34 @@ export default function ExistingComments({
   onLookbackChange,
   oldReply,
   onOldReplyChange,
+  followUp,
   filter,
   usualReply,
+  hasDm,
   ai,
 }: {
   lookbackDays: number;
   onLookbackChange: (days: number) => void;
   oldReply: string;
   onOldReplyChange: (value: string) => void;
+  /** One more public reply for comments that were already answered. */
+  followUp: {
+    enabled: boolean;
+    onToggle: (on: boolean) => void;
+    text: string;
+    onTextChange: (value: string) => void;
+    /** When the saved follow-up was asked for; null when there is none. */
+    since: string | null;
+    restart: boolean;
+    onRestartChange: (restart: boolean) => void;
+  };
   filter: CommentFilter;
   /** What a comment from the last 7 days gets: public reply, else the DM. */
   usualReply: { channel: "public" | "dm"; template: string };
+  hasDm: boolean;
   ai: { enabled: boolean; instructions: string; workspace: AiWorkspace | null };
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   // Kept with the search it answers, so changing the campaign hides old results.
@@ -96,16 +119,18 @@ export default function ExistingComments({
     setBusy(false);
   }
 
-  function replyFor(tooOldForDm: boolean) {
-    return tooOldForDm ? { channel: "public" as const, template: oldReply } : usualReply;
+  function replyFor(sample: Sample) {
+    if (found?.answeredSamples.includes(sample))
+      return { channel: "public" as const, template: followUp.text };
+    return sample.tooOldForDm ? { channel: "public" as const, template: oldReply } : usualReply;
   }
 
-  async function preview(sample: Found["samples"][number]) {
+  async function preview(sample: Sample) {
     setError("");
     setPreviews((all) => ({ ...all, [sample.id]: { busy: true } }));
     try {
       const data = await post("/api/ai-replies", {
-        ...replyFor(sample.tooOldForDm),
+        ...replyFor(sample),
         comment: sample.text,
         campaignInstructions: ai.instructions,
       });
@@ -114,6 +139,39 @@ export default function ExistingComments({
       setError((caught as Error).message);
       setPreviews((all) => ({ ...all, [sample.id]: {} }));
     }
+  }
+
+  function renderSample(sample: Sample) {
+    const shown = previews[sample.id] ?? {};
+    return (
+      <div key={sample.id} className="space-y-1 rounded-lg border border-border bg-surface p-3">
+        <p className="break-words text-sm text-foreground">
+          {sample.username && <strong>@{sample.username} </strong>}
+          {sample.text}
+        </p>
+        {shown.reply && (
+          <p className="whitespace-pre-wrap break-words text-sm text-accent">↳ {shown.reply}</p>
+        )}
+        {shown.problem && (
+          <p className="text-warning">{t("The AI did not give a usable reply, so your original message would be sent.")}</p>
+        )}
+        {ai.enabled && (
+          <button
+            type="button"
+            onClick={() => preview(sample)}
+            disabled={
+              shown.busy ||
+              !ai.workspace?.ready ||
+              !sample.text.trim() ||
+              !replyFor(sample).template.trim()
+            }
+            className="font-medium text-accent hover:underline disabled:opacity-50"
+          >
+            {shown.busy ? t("Writing a reply…") : t("Preview AI reply")}
+          </button>
+        )}
+      </div>
+    );
   }
 
   return (
@@ -151,12 +209,58 @@ export default function ExistingComments({
               }}
             />
             <span className="block">{t("Do not write that you sent a DM.")}</span>
-            {!filter.matchAnyWord && filter.keywords[0] && (
+            {hasDm && !filter.matchAnyWord && filter.keywords[0] && (
               <span className="block">
                 {t("If you ask them to comment again, tell them to include “{word}”, so they get the DM.", { word: filter.keywords[0] })}
               </span>
             )}
           </label>
+        )}
+        <label className="flex items-start gap-2">
+          <input
+            type="checkbox"
+            className="mt-0.5"
+            checked={followUp.enabled}
+            onChange={(event) => followUp.onToggle(event.target.checked)}
+          />
+          <span className="text-foreground">{t("Also follow up on comments I already answered")}</span>
+        </label>
+        {followUp.enabled && (
+          <div className="space-y-1">
+            <textarea
+              rows={3}
+              maxLength={1000}
+              aria-label={t("Follow-up to answered comments")}
+              className={`${FIELD} resize-none`}
+              value={followUp.text}
+              placeholder={t("e.g. Did you get a chance to try it? Tell me how it went!")}
+              onChange={(event) => {
+                followUp.onTextChange(event.target.value);
+                setPreviews({});
+              }}
+            />
+            <span className="block">
+              {t("Each one gets this as one more public reply, with no DM. Comments answered after you save are left alone.")}
+            </span>
+            {followUp.since && (
+              <>
+                <span className="block">
+                  {t("Now following up on comments answered before {date}.", {
+                    date: new Date(followUp.since).toLocaleString(locale),
+                  })}
+                </span>
+                <label className="flex items-start gap-2">
+                  <input
+                    type="checkbox"
+                    className="mt-0.5"
+                    checked={followUp.restart}
+                    onChange={(event) => followUp.onRestartChange(event.target.checked)}
+                  />
+                  <span>{t("Start again when I save, so everyone answered so far gets another follow-up")}</span>
+                </label>
+              </>
+            )}
+          </div>
         )}
         {ai.enabled ? (
           ai.workspace && !(ai.workspace.enabled && ai.workspace.ready) ? (
@@ -193,41 +297,25 @@ export default function ExistingComments({
                   {t("This post has many comments. Only the newest {count} are checked.", { count: found.truncatedAt })}
                 </p>
               )}
-              {found.samples.map((sample) => {
-                const shown = previews[sample.id] ?? {};
-                return (
-                  <div key={sample.id} className="space-y-1 rounded-lg border border-border bg-surface p-3">
-                    <p className="break-words text-sm text-foreground">
-                      {sample.username && <strong>@{sample.username} </strong>}
-                      {sample.text}
-                    </p>
-                    {shown.reply && (
-                      <p className="whitespace-pre-wrap break-words text-sm text-accent">↳ {shown.reply}</p>
-                    )}
-                    {shown.problem && (
-                      <p className="text-warning">{t("The AI did not give a usable reply, so your original message would be sent.")}</p>
-                    )}
-                    {ai.enabled && (
-                      <button
-                        type="button"
-                        onClick={() => preview(sample)}
-                        disabled={
-                          shown.busy ||
-                          !ai.workspace?.ready ||
-                          !sample.text.trim() ||
-                          !replyFor(sample.tooOldForDm).template.trim()
-                        }
-                        className="font-medium text-accent hover:underline disabled:opacity-50"
-                      >
-                        {shown.busy ? t("Writing a reply…") : t("Preview AI reply")}
-                      </button>
-                    )}
-                  </div>
-                );
-              })}
+              {found.samples.map(renderSample)}
+              {followUp.enabled && (
+                <>
+                  <p className="text-sm font-medium text-foreground">
+                    {t("Already answered: {count}. Followed up so far: {done}.", {
+                      count: found.answered,
+                      done: found.followedUp,
+                    })}
+                  </p>
+                  {found.answeredSamples.map(renderSample)}
+                </>
+              )}
             </>
           )}
-          <p>{t("Replies start when you go live, oldest first and a few at a time. Comments you already answered are skipped.")}</p>
+          <p>
+            {followUp.enabled
+              ? t("Replies start when you go live, oldest first and a few at a time. Follow-ups go out after the unanswered comments.")
+              : t("Replies start when you go live, oldest first and a few at a time. Comments you already answered are skipped.")}
+          </p>
         </div>
       </div>
     </div>

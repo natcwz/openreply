@@ -12,6 +12,7 @@ const { mockPrisma, queueAdd, readComments } = vi.hoisted(() => ({
     $queryRaw: vi.fn(),
     automation: { findMany: vi.fn() },
     dmLog: { findMany: vi.fn() },
+    commentFollowUp: { findMany: vi.fn() },
     operationalEvent: { create: vi.fn() },
   },
   queueAdd: vi.fn(),
@@ -86,6 +87,7 @@ describe("comments past the 7-day DM window", () => {
     postId: POST,
     matchAnyWord: true,
     keywords: [],
+    dmMessage: "Here you go",
     publicReplyEnabled,
     publicReplyMessages: ["Thanks!"],
     lookbackDays: null,
@@ -157,6 +159,99 @@ describe("comments past the 7-day DM window", () => {
   });
 });
 
+describe("campaigns without a DM, and follow-ups", () => {
+  const ROUND = new Date(Date.now() - DAY);
+  const at = (days: number) => new Date(Date.now() - days * DAY).toISOString();
+  const reply = (days: number | null, from = "owner") => ({
+    data: [{ id: "r", from: { id: from }, ...(days === null ? {} : { timestamp: at(days) }) }],
+  });
+  const comment = (id: string, days: number, replies?: object) => ({
+    id, text: "hi", from: { id: `user_${id}`, username: id }, timestamp: at(days), replies,
+  });
+  const campaign = (overrides = {}) => ({
+    id: "campaign", name: "Campaign", workspaceId: "workspace", postId: POST,
+    matchAnyWord: true, keywords: [], dmMessage: "", publicReplyEnabled: false,
+    publicReplyMessage: null, publicReplyMessages: [], lookbackDays: 90,
+    oldCommentReply: "", answeredReply: "How did it go?", answeredReplySince: ROUND,
+    instagramAccount: { id: "connection", instagramId: "owner", provider: "META" },
+    ...overrides,
+  });
+  const queued = () => queueAdd.mock.calls.map(([name, data]) => [name, data.commentId]);
+
+  beforeEach(() => {
+    queueAdd.mockReset();
+    mockPrisma.operationalEvent.create.mockResolvedValue({});
+    mockPrisma.$queryRaw.mockResolvedValue([]);
+    mockPrisma.dmLog.findMany.mockResolvedValue([]);
+    mockPrisma.commentFollowUp.findMany.mockReset().mockResolvedValue([]);
+  });
+
+  it("follows up only on comments the owner answered before asking", async () => {
+    mockPrisma.automation.findMany.mockResolvedValue([campaign()]);
+    readComments.mockResolvedValue([
+      comment("answered-later", 5, reply(0.5)),
+      comment("undated", 5, reply(null)),
+      comment("someone-else", 5, reply(4, "stranger")),
+      comment("newer", 6, reply(5)),
+      comment("older", 40, reply(39)),
+      comment("unanswered", 6),
+    ]);
+    await reconcileComments();
+    expect(queued()).toEqual([
+      ["process-answered-comment", "older"],
+      ["process-answered-comment", "newer"],
+    ]);
+    expect(queueAdd.mock.calls[0][1]).toMatchObject({ automationId: "campaign", round: ROUND.getTime() });
+  });
+
+  it.each([
+    { sentAt: new Date(), unconfirmed: false, attempts: 0 },
+    { sentAt: null, unconfirmed: true, attempts: 0 },
+    { sentAt: null, unconfirmed: false, attempts: 3 },
+  ])("does not follow up twice in a round: %j", async (row) => {
+    mockPrisma.automation.findMany.mockResolvedValue([campaign()]);
+    mockPrisma.commentFollowUp.findMany.mockResolvedValue([{ commentId: "a", ...row }]);
+    readComments.mockResolvedValue([comment("a", 6, reply(5))]);
+    await reconcileComments();
+    expect(queueAdd).not.toHaveBeenCalled();
+    expect(mockPrisma.commentFollowUp.findMany.mock.calls[0][0].where.round).toBe(ROUND);
+  });
+
+  it("does nothing on answered comments when the follow-up is off", async () => {
+    mockPrisma.automation.findMany.mockResolvedValue([campaign({ answeredReplySince: null })]);
+    readComments.mockResolvedValue([comment("a", 6, reply(5))]);
+    await reconcileComments();
+    expect(queueAdd).not.toHaveBeenCalled();
+  });
+
+  it("shares one cap, with unanswered comments first", async () => {
+    mockPrisma.automation.findMany.mockResolvedValue([
+      campaign({ publicReplyEnabled: true, publicReplyMessages: ["Thanks!"] }),
+    ]);
+    readComments.mockResolvedValue([
+      ...Array.from({ length: 20 }, (_, i) => comment(`answered${i}`, 6, reply(5))),
+      ...Array.from({ length: 20 }, (_, i) => comment(`waiting${i}`, 3)),
+    ]);
+    await reconcileComments();
+    const names = queued().map(([name]) => name);
+    expect(names).toHaveLength(30);
+    expect(names.slice(0, 20).every((n) => n === "process-comment")).toBe(true);
+    expect(names.slice(20).every((n) => n === "process-answered-comment")).toBe(true);
+  });
+
+  it("stops at a recent comment once its public reply is out, without waiting for a DM", async () => {
+    mockPrisma.automation.findMany.mockResolvedValue([
+      campaign({ answeredReplySince: null, publicReplyEnabled: true, publicReplyMessages: ["Thanks!"] }),
+    ]);
+    readComments.mockResolvedValue([comment("done", 1), comment("new", 1)]);
+    mockPrisma.dmLog.findMany.mockResolvedValue([
+      { commentId: "done", status: "SKIPPED_NO_DM", attempts: 0, publicReplySentAt: new Date() },
+    ]);
+    await reconcileComments();
+    expect(queued()).toEqual([["process-comment", "new"]]);
+  });
+});
+
 describe("comment polling does not recreate unsafe sends", () => {
   beforeEach(() => {
     queueAdd.mockReset();
@@ -170,6 +265,7 @@ describe("comment polling does not recreate unsafe sends", () => {
         postId: POST,
         matchAnyWord: false,
         keywords: ["AI"],
+        dmMessage: "Here you go",
         publicReplyEnabled: true,
         publicReplyMessages: ["Thanks!"],
         instagramAccount: {

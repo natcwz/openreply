@@ -468,7 +468,9 @@ export default function CampaignsPage() {
                 </div>
 
                 {/* DM preview */}
-                <p className="text-sm text-muted truncate">&ldquo;{auto.dmMessage}{t("”")}</p>
+                {auto.dmMessage && (
+                  <p className="text-sm text-muted truncate">&ldquo;{auto.dmMessage}{t("”")}</p>
+                )}
 
                 {/* Tracked link sent */}
                 {auto.trackedLinks[0]?.trackedUrl && (

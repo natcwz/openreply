@@ -51,7 +51,7 @@ export async function getRecentMediaComments({
         text: c.message,
         timestamp: c.createdTime,
         from: c.from,
-        replies: { data: c.replies?.map((r) => ({ id: r.id, from: r.from })) },
+        replies: { data: c.replies?.map((r) => ({ id: r.id, from: r.from, timestamp: r.createdTime })) },
       }))
     );
     cursor = page.pagination?.hasMore ? page.pagination.cursor : undefined;

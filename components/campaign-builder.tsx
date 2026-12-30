@@ -19,6 +19,7 @@ import CampaignAiReplies, {
   type AiSample,
   useAiWorkspace,
 } from "@/components/campaign-ai-replies";
+import { replyProblem } from "@/lib/campaigns/reply-rules";
 import ExistingComments, { ALL_COMMENTS_DAYS } from "@/components/existing-comments";
 import AccountSelect, { type AccountOption } from "@/components/account-select";
 import PostPicker from "@/components/post-picker";
@@ -62,6 +63,8 @@ interface LoadedCampaign {
   aiReplyInstructions: string;
   lookbackDays: number | null;
   oldCommentReply: string;
+  answeredReply: string;
+  answeredReplySince: string | null;
   isActive: boolean;
   instagramAccountId: string;
   trackedLinks?: { destinationUrl: string; label?: string | null }[];
@@ -193,6 +196,10 @@ export default function CampaignBuilder({
   const [answerExisting, setAnswerExisting] = useState(forExistingComments);
   const [lookbackDays, setLookbackDays] = useState(ALL_COMMENTS_DAYS);
   const [oldCommentReply, setOldCommentReply] = useState("");
+  const [followUpAnswered, setFollowUpAnswered] = useState(false);
+  const [answeredReply, setAnsweredReply] = useState("");
+  const [answeredReplySince, setAnsweredReplySince] = useState<string | null>(null);
+  const [restartFollowUp, setRestartFollowUp] = useState(false);
 
   const [openingDmEnabled, setOpeningDmEnabled] = useState(false);
   const [openingDmMessage, setOpeningDmMessage] = useState("");
@@ -305,6 +312,9 @@ export default function CampaignBuilder({
         setAnswerExisting(c.lookbackDays !== null);
         setLookbackDays(c.lookbackDays ?? ALL_COMMENTS_DAYS);
         setOldCommentReply(c.oldCommentReply);
+        setFollowUpAnswered(c.answeredReplySince !== null);
+        setAnsweredReply(c.answeredReply);
+        setAnsweredReplySince(c.answeredReplySince);
         setOpeningDmEnabled(c.openingDmEnabled);
         setOpeningDmMessage(c.openingDmMessage ?? "");
         setOpeningDmButtonLabel(c.openingDmButtonLabel ?? "");
@@ -431,6 +441,11 @@ export default function CampaignBuilder({
         channel: "public",
         template: usesOldReply ? oldCommentReply : "",
       },
+      {
+        label: "Follow-up to answered comments",
+        channel: "public",
+        template: looksBack && followUpAnswered ? answeredReply : "",
+      },
     ] satisfies AiSample[]
   ).filter((sample) => sample.template.trim());
 
@@ -458,10 +473,23 @@ export default function CampaignBuilder({
       return setError(t("Pick a post or reel to trigger the campaign."));
     if (matchMode === "specific" && keywords.length === 0)
       return setError(t("Add at least one keyword, or switch to any word."));
-    if (!dmMessage.trim()) return setError(t("Add the DM with the link."));
+    const problem = replyProblem({
+      dmMessage,
+      openingDmEnabled,
+      requireFollow,
+      followUpEnabled,
+      dmTriggerEnabled,
+      publicReplyEnabled,
+      publicReplyMessages,
+      lookbackDays: looksBack ? lookbackDays : null,
+      oldCommentReply: usesOldReply ? oldCommentReply : "",
+      followUpAnswered,
+      answeredReply,
+    });
+    if (problem) return setError(t(problem));
     if (openingDmEnabled && (!openingDmMessage.trim() || !openingDmButtonLabel.trim()))
       return setError(t("Your opening DM needs a message and a button label."));
-    if (usesOldReply && !oldCommentReply.trim())
+    if (usesOldReply && !followUpAnswered && !oldCommentReply.trim())
       return setError(t("Write the public reply for comments older than 7 days."));
 
     setSaving(true);
@@ -489,6 +517,9 @@ export default function CampaignBuilder({
       aiReplyInstructions,
       lookbackDays: looksBack ? lookbackDays : null,
       oldCommentReply,
+      followUpAnswered: looksBack && followUpAnswered,
+      restartFollowUp,
+      answeredReply,
       trackedDestinationUrl: trackedDestinationUrl.trim() || "",
       linkButtonLabel: linkButtonLabel.trim() || "Open link",
       secondaryDestinationUrl: secondaryDestinationUrl.trim() || "",
@@ -644,7 +675,7 @@ export default function CampaignBuilder({
             <li>{t("Pick the old post.")}</li>
             <li>{t("Choose the words to look for, or any word to answer everyone.")}</li>
             <li>{t("Under “Comments you already have”, write the reply for older comments and check what the AI will say.")}</li>
-            <li>{t("Write the DM for recent and new comments, then press Go Live.")}</li>
+            <li>{t("Add a DM for recent and new comments if you want one, then press Go Live.")}</li>
           </ol>
         </div>
       )}
@@ -913,6 +944,15 @@ export default function CampaignBuilder({
                   onLookbackChange={setLookbackDays}
                   oldReply={oldCommentReply}
                   onOldReplyChange={setOldCommentReply}
+                  followUp={{
+                    enabled: followUpAnswered,
+                    onToggle: setFollowUpAnswered,
+                    text: answeredReply,
+                    onTextChange: setAnsweredReply,
+                    since: answeredReplySince,
+                    restart: restartFollowUp,
+                    onRestartChange: setRestartFollowUp,
+                  }}
                   filter={{
                     instagramAccountId: selectedAccountId,
                     postId: triggerScope === "specific" ? postId : null,
@@ -924,8 +964,11 @@ export default function CampaignBuilder({
                   usualReply={
                     firstPublicReply
                       ? { channel: "public", template: firstPublicReply }
-                      : { channel: "dm", template: openingDmEnabled ? openingDmMessage : dmMessage }
+                      : openingDmEnabled || dmMessage.trim()
+                        ? { channel: "dm", template: openingDmEnabled ? openingDmMessage : dmMessage }
+                        : { channel: "public", template: usesOldReply ? oldCommentReply : "" }
                   }
+                  hasDm={Boolean(dmMessage.trim())}
                   ai={{
                     enabled: aiRepliesEnabled,
                     instructions: aiReplyInstructions,
@@ -1004,6 +1047,11 @@ export default function CampaignBuilder({
         <Section title={t("And then, they will get")}>
           <div className="rounded-lg border border-border p-3 space-y-2">
             <span className="text-sm text-foreground">{t("a DM with a link")}</span>
+            {looksBack && (
+              <p className="text-xs text-muted">
+                {t("Optional: leave it empty to only reply publicly, to new comments too.")}
+              </p>
+            )}
             <textarea
               value={dmMessage}
               onChange={(e) => setDmMessage(e.target.value)}

@@ -6,11 +6,13 @@ import {
 } from "@/lib/instagram/delivery-errors";
 import {
   claimCommentDelivery,
+  hasDm,
   isPastPrivateReplyWindow,
   lookbackMs,
   publicReplyPool,
   MAX_COMMENT_SEND_ATTEMPTS,
 } from "./comment-delivery";
+import { ANSWERED_COMMENT_JOB_NAME, processAnsweredComment } from "./answered-comment";
 import { campaignAiSettings, personalizeReply } from "@/lib/ai/personalize-reply";
 import { createHash } from "node:crypto";
 import { UnrecoverableError, Worker, type Job } from "bullmq";
@@ -21,6 +23,7 @@ import {
   POSTBACK_JOB_NAME,
   FOLLOWUP_JOB_NAME,
   type DmQueueJob,
+  type ProcessAnsweredCommentJob,
   type ProcessCommentJob,
   type ProcessMessageJob,
   type ProcessPostbackJob,
@@ -489,7 +492,9 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
       dmExpired && !alreadyDmd && !existingLog?.dmDeliveryUnconfirmed
     );
     const alreadyPublicReplied = Boolean(existingLog?.publicReplySentAt);
-    const needsDm = !dmExpired && !alreadyDmd && !existingLog?.dmDeliveryUnconfirmed &&
+    // Only a public reply can go out for this comment.
+    const publicOnly = dmExpired || !hasDm(automation);
+    const needsDm = !publicOnly && !alreadyDmd && !existingLog?.dmDeliveryUnconfirmed &&
       (existingLog?.attempts ?? 0) < MAX_COMMENT_SEND_ATTEMPTS;
 
     // Skip only when there is genuinely nothing left to do. A comment whose DM
@@ -579,7 +584,12 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
               errorMessage:
                 "Comment is over 7 days old, so Instagram no longer allows a DM; public reply only",
             }
-          : { status: "PENDING" as const }),
+          : publicOnly
+            ? {
+                status: "SKIPPED_NO_DM" as const,
+                errorMessage: "This campaign has no DM; public reply only",
+              }
+            : { status: "PENDING" as const }),
       },
       update: {},
     });
@@ -641,7 +651,7 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
               // With no DM to send, `attempts` counts public replies Instagram
               // refused, so the sweep gives up on e.g. a hidden comment.
               // Throttling and an expired token are not the comment's fault.
-              ...(dmExpired &&
+              ...(publicOnly &&
               !(error instanceof RateLimitError || error instanceof TokenExpiredError)
                 ? { attempts: { increment: 1 } }
                 : {}),
@@ -1142,6 +1152,8 @@ async function processPostback(job: Job<ProcessPostbackJob>): Promise<void> {
 
   if (
     !automation ||
+    // The DM was removed after this person got a button.
+    !hasDm(automation) ||
     automation.instagramAccount.instagramId !== instagramAccountId ||
     !hasInstagramCredentials(automation.instagramAccount)
   ) {
@@ -1790,6 +1802,9 @@ async function dispatchJob(job: Job<DmQueueJob>): Promise<void> {
   }
   if (job.name === MESSAGE_JOB_NAME) {
     return processMessage(job as Job<ProcessMessageJob>);
+  }
+  if (job.name === ANSWERED_COMMENT_JOB_NAME) {
+    return processAnsweredComment(job as Job<ProcessAnsweredCommentJob>);
   }
   return processComment(job as Job<ProcessCommentJob>);
 }

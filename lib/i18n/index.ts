@@ -49,6 +49,7 @@ const labels: Record<string, StaticMessageKey> = {
   SKIPPED_PLAN_LIMIT: "Plan limit",
   SKIPPED_DEDUP: "Dedup",
   SKIPPED_TOO_OLD: "Too old for a DM",
+  SKIPPED_NO_DM: "Public reply only",
   OWNER: "Owner",
   ADMIN: "Admin",
   MEMBER: "Member",

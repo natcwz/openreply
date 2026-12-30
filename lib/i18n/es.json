@@ -539,6 +539,20 @@
   "Pick the old post.": "Elige la publicación antigua.",
   "Choose the words to look for, or any word to answer everyone.": "Elige las palabras que buscar, o cualquier palabra para responder a todos.",
   "Under “Comments you already have”, write the reply for older comments and check what the AI will say.": "En «Comentarios que ya tienes», escribe la respuesta para los antiguos y comprueba qué dirá la IA.",
-  "Write the DM for recent and new comments, then press Go Live.": "Escribe el mensaje para los comentarios recientes y nuevos y activa la campaña.",
-  "If you ask them to comment again, tell them to include “{word}”, so they get the DM.": "Si les pides que comenten de nuevo, diles que incluyan «{word}» para recibir el mensaje privado."
+  "If you ask them to comment again, tell them to include “{word}”, so they get the DM.": "Si les pides que comenten de nuevo, diles que incluyan «{word}» para recibir el mensaje privado.",
+  "Add a DM for recent and new comments if you want one, then press Go Live.": "Añade un mensaje privado para los comentarios recientes y nuevos si quieres, y activa la campaña.",
+  "Optional: leave it empty to only reply publicly, to new comments too.": "Opcional: déjalo vacío para responder solo en público, también a los comentarios nuevos.",
+  "Your DM options need a DM. Write one, or turn those options off.": "Tus opciones de mensaje privado necesitan un mensaje. Escríbelo o desactiva esas opciones.",
+  "Write at least one reply: a public reply, a DM or a follow-up.": "Escribe al menos una respuesta: pública, por mensaje privado o de seguimiento.",
+  "Write the follow-up for comments you already answered.": "Escribe el seguimiento para los comentarios que ya respondiste.",
+  "Also follow up on comments I already answered": "Hacer también un seguimiento de los comentarios que ya respondí",
+  "Follow-up to answered comments": "Seguimiento de comentarios respondidos",
+  "e.g. Did you get a chance to try it? Tell me how it went!": "p. ej. ¿Pudiste probarlo? ¡Cuéntame qué tal!",
+  "Each one gets this as one more public reply, with no DM. Comments answered after you save are left alone.": "Cada uno recibe esto como una respuesta pública más, sin mensaje privado. Los comentarios respondidos después de guardar no se tocan.",
+  "Now following up on comments answered before {date}.": "Ahora se hace seguimiento de los comentarios respondidos antes del {date}.",
+  "Start again when I save, so everyone answered so far gets another follow-up": "Empezar de nuevo al guardar, para que todos los ya respondidos reciban otro seguimiento",
+  "Already answered: {count}. Followed up so far: {done}.": "Ya respondidos: {count}. Con seguimiento hasta ahora: {done}.",
+  "Replies start when you go live, oldest first and a few at a time. Follow-ups go out after the unanswered comments.": "Las respuestas empiezan al activar la campaña, de la más antigua a la más reciente y poco a poco. Los seguimientos se envían después de los comentarios sin responder.",
+  "Public reply only": "Solo respuesta pública",
+  "No DM. This campaign only replies publicly.": "Sin mensaje privado. Esta campaña solo responde en público."
 }

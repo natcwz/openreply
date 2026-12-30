@@ -52,6 +52,8 @@ beforeEach(() => {
     id: "automation_123",
     workspaceId: "workspace_123",
     instagramAccountId: "account_old",
+    dmMessage: "Here you go",
+    answeredReplySince: null,
   });
   mockPrisma.automation.update.mockImplementation(async ({ data }) => ({
     id: "automation_123",
@@ -91,5 +93,58 @@ describe("PATCH /api/automations", () => {
 
     expect(response.status).toBe(200);
     expect(mockPrisma.instagramAccount.findFirst).not.toHaveBeenCalled();
+  });
+});
+
+describe("PATCH /api/automations replies", () => {
+  const ROUND = new Date("2026-12-01T00:00:00.000Z");
+  const lookBack = {
+    dmMessage: "", lookbackDays: 90, publicReplyEnabled: true, publicReplyMessages: ["Thanks!"],
+  };
+  const saved = () => mockPrisma.automation.update.mock.calls[0][0].data;
+  const existing = (extra: object) =>
+    mockPrisma.automation.findFirst.mockResolvedValue({
+      id: "automation_123", workspaceId: "workspace_123", instagramAccountId: "account_old",
+      dmMessage: "Here you go", answeredReplySince: null, ...extra,
+    });
+
+  it("lets a campaign that looks back go without a DM", async () => {
+    expect((await PATCH(patchRequest(lookBack))).status).toBe(200);
+    expect(saved().dmMessage).toBe("");
+  });
+
+  it.each([
+    { ...lookBack, lookbackDays: null },
+    { ...lookBack, openingDmEnabled: true },
+    { ...lookBack, requireFollow: true },
+    { ...lookBack, publicReplyEnabled: false },
+    { followUpAnswered: true, lookbackDays: 90, answeredReply: " " },
+  ])("refuses a campaign with a missing message: %j", async (body) => {
+    expect((await PATCH(patchRequest(body))).status).toBe(400);
+    expect(mockPrisma.automation.update).not.toHaveBeenCalled();
+  });
+
+  const followUp = { followUpAnswered: true, lookbackDays: 90, answeredReply: "How did it go?" };
+
+  it("dates a new follow-up, and never passes the switches to the database", async () => {
+    await PATCH(patchRequest(followUp));
+    expect(saved().answeredReplySince).toBeInstanceOf(Date);
+    expect(saved()).not.toHaveProperty("followUpAnswered");
+    expect(saved()).not.toHaveProperty("restartFollowUp");
+  });
+
+  it("does not send it again on later saves unless asked", async () => {
+    existing({ answeredReplySince: ROUND });
+    await PATCH(patchRequest({ ...followUp, answeredReply: "Typo fixed" }));
+    expect(saved()).not.toHaveProperty("answeredReplySince");
+    mockPrisma.automation.update.mockClear();
+    await PATCH(patchRequest({ ...followUp, restartFollowUp: true }));
+    expect(saved().answeredReplySince.getTime()).toBeGreaterThan(ROUND.getTime());
+  });
+
+  it.each([{ followUpAnswered: false }, { lookbackDays: null }])("turns it off with %j", async (body) => {
+    existing({ answeredReplySince: ROUND, lookbackDays: 90, answeredReply: "Hi" });
+    await PATCH(patchRequest(body));
+    expect(saved().answeredReplySince).toBeNull();
   });
 });

@@ -45,6 +45,19 @@ export interface ProcessCommentJob {
   source?: CommentSource;
 }
 
+// A follow-up reply under a comment that was already answered.
+export interface ProcessAnsweredCommentJob {
+  accountConnectionId?: string;
+  instagramAccountId: string;
+  automationId: string;
+  commentId: string;
+  commentText: string;
+  commenterName?: string;
+  mediaId: string;
+  // The campaign's answeredReplySince, in ms since epoch.
+  round: number;
+}
+
 // Delivered when a user taps an opening DM's button — carries the reveal target.
 export interface ProcessPostbackJob {
   accountConnectionId?: string;
@@ -85,6 +98,7 @@ export interface ProcessMessageJob {
 
 export type DmQueueJob =
   | ProcessCommentJob
+  | ProcessAnsweredCommentJob
   | ProcessPostbackJob
   | ProcessFollowUpJob
   | ProcessMessageJob;

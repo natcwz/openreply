@@ -539,6 +539,20 @@
   "Pick the old post.": "Выберите старую публикацию.",
   "Choose the words to look for, or any word to answer everyone.": "Укажите слова для поиска или любое слово, чтобы ответить всем.",
   "Under “Comments you already have”, write the reply for older comments and check what the AI will say.": "В разделе «Уже оставленные комментарии» напишите ответ для старых и проверьте, что скажет ИИ.",
-  "Write the DM for recent and new comments, then press Go Live.": "Напишите сообщение для недавних и новых комментариев и запустите кампанию.",
-  "If you ask them to comment again, tell them to include “{word}”, so they get the DM.": "Если просите написать ещё раз, попросите включить слово «{word}», чтобы пришло личное сообщение."
+  "If you ask them to comment again, tell them to include “{word}”, so they get the DM.": "Если просите написать ещё раз, попросите включить слово «{word}», чтобы пришло личное сообщение.",
+  "Add a DM for recent and new comments if you want one, then press Go Live.": "При желании добавьте личное сообщение для недавних и новых комментариев и запустите кампанию.",
+  "Optional: leave it empty to only reply publicly, to new comments too.": "Необязательно: оставьте пустым, чтобы отвечать только публично, в том числе на новые комментарии.",
+  "Your DM options need a DM. Write one, or turn those options off.": "Для выбранных настроек нужно личное сообщение. Напишите его или отключите эти настройки.",
+  "Write at least one reply: a public reply, a DM or a follow-up.": "Напишите хотя бы один ответ: публичный, личное сообщение или повторный.",
+  "Write the follow-up for comments you already answered.": "Напишите повторный ответ для комментариев, на которые вы уже ответили.",
+  "Also follow up on comments I already answered": "Также ответить ещё раз на комментарии, на которые я уже ответил(а)",
+  "Follow-up to answered comments": "Повторный ответ на отвеченные комментарии",
+  "e.g. Did you get a chance to try it? Tell me how it went!": "напр.: Получилось попробовать? Расскажите, как прошло!",
+  "Each one gets this as one more public reply, with no DM. Comments answered after you save are left alone.": "Каждый получит ещё один публичный ответ, без личного сообщения. Комментарии, отвеченные после сохранения, не затрагиваются.",
+  "Now following up on comments answered before {date}.": "Сейчас повторные ответы получают комментарии, отвеченные до {date}.",
+  "Start again when I save, so everyone answered so far gets another follow-up": "Начать заново при сохранении: все, кому уже ответили, получат ещё один ответ",
+  "Already answered: {count}. Followed up so far: {done}.": "Уже отвечено: {count}. Повторных ответов отправлено: {done}.",
+  "Replies start when you go live, oldest first and a few at a time. Follow-ups go out after the unanswered comments.": "Ответы начнутся после запуска: сначала старые, понемногу. Повторные ответы отправляются после комментариев без ответа.",
+  "Public reply only": "Только публичный ответ",
+  "No DM. This campaign only replies publicly.": "Без личного сообщения. Эта кампания отвечает только публично."
 }

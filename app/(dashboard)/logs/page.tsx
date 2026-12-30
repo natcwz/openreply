@@ -39,6 +39,7 @@ const STATUS_FILTERS = [
   "SKIPPED_PLAN_LIMIT",
   "SKIPPED_DEDUP",
   "SKIPPED_TOO_OLD",
+  "SKIPPED_NO_DM",
 ];
 
 export default function LogsPage() {

@@ -250,7 +250,7 @@ export default function CampaignDetailPage() {
         )}
 
         <Summary title={t("And then, they will get a DM")}>
-          <FieldBox>{campaign.dmMessage}</FieldBox>
+          <FieldBox>{campaign.dmMessage || t("No DM. This campaign only replies publicly.")}</FieldBox>
           {hasLink && (
             <FieldBox>{campaign.linkButtonLabel || "Open link"}</FieldBox>
           )}

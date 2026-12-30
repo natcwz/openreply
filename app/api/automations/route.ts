@@ -14,6 +14,7 @@ import {
   buildInitialCampaignLinks,
   syncCampaignLinks,
 } from "@/lib/campaigns/links";
+import { replyProblem } from "@/lib/campaigns/reply-rules";
 import { buildReportUrl, generateReportShareSlug } from "@/lib/reports/share";
 import {
   canManageWorkspace,
@@ -36,7 +37,8 @@ const createAutomationSchema = z
     keywords: z.array(z.string().min(1).max(50)).max(10).optional().default([]),
     matchAnyWord: z.boolean().optional().default(false),
     dmTriggerEnabled: z.boolean().optional().default(false),
-    dmMessage: z.string().min(1).max(1000),
+    // Empty means no DM, which only campaigns that look back may choose.
+    dmMessage: z.string().max(1000),
     openingDmEnabled: z.boolean().optional().default(false),
     openingDmMessage: z.string().max(1000).optional().nullable(),
     openingDmButtonLabel: z.string().max(64).optional().nullable(),
@@ -60,6 +62,8 @@ const createAutomationSchema = z
     aiReplyInstructions: z.string().trim().max(1000).optional().default(""),
     lookbackDays: z.number().int().min(1).max(3650).optional().nullable(),
     oldCommentReply: z.string().trim().max(1000).optional().default(""),
+    followUpAnswered: z.boolean().optional().default(false),
+    answeredReply: z.string().trim().max(1000).optional().default(""),
     // Empty string means "no tracked link"; a URL sets one.
     trackedDestinationUrl: z
       .union([z.string().url(), z.literal("")])
@@ -91,7 +95,11 @@ const createAutomationSchema = z
       (Boolean(d.openingDmMessage?.trim()) &&
         Boolean(d.openingDmButtonLabel?.trim())),
     { message: "Opening DM needs a message and a button label", path: ["openingDmMessage"] }
-  );
+  )
+  .superRefine((d, ctx) => {
+    const message = replyProblem(d);
+    if (message) ctx.addIssue({ code: "custom", message, path: ["dmMessage"] });
+  });
 
 const updateAutomationSchema = z.object({
   name: z.string().min(1).max(100).optional(),
@@ -104,7 +112,7 @@ const updateAutomationSchema = z.object({
   keywords: z.array(z.string().min(1).max(50)).max(10).optional(),
   matchAnyWord: z.boolean().optional(),
   dmTriggerEnabled: z.boolean().optional(),
-  dmMessage: z.string().min(1).max(1000).optional(),
+  dmMessage: z.string().max(1000).optional(),
   openingDmEnabled: z.boolean().optional(),
   openingDmMessage: z.string().max(1000).optional().nullable(),
   openingDmButtonLabel: z.string().max(64).optional().nullable(),
@@ -122,6 +130,10 @@ const updateAutomationSchema = z.object({
   aiReplyInstructions: z.string().trim().max(1000).optional(),
   lookbackDays: z.number().int().min(1).max(3650).optional().nullable(),
   oldCommentReply: z.string().trim().max(1000).optional(),
+  followUpAnswered: z.boolean().optional(),
+  // Follow up on every answered comment again, not only the ones still waiting.
+  restartFollowUp: z.boolean().optional(),
+  answeredReply: z.string().trim().max(1000).optional(),
   isActive: z.boolean().optional(),
   wholeWordMatch: z.boolean().optional(),
   reportShareEnabled: z.boolean().optional(),
@@ -426,6 +438,9 @@ export async function POST(request: NextRequest) {
       aiReplyInstructions: parsed.data.aiReplyInstructions,
       lookbackDays: parsed.data.lookbackDays,
       oldCommentReply: parsed.data.oldCommentReply,
+      answeredReply: parsed.data.answeredReply,
+      answeredReplySince:
+        parsed.data.followUpAnswered && parsed.data.lookbackDays ? new Date() : null,
       isActive: parsed.data.isActive,
       wholeWordMatch: parsed.data.wholeWordMatch,
       workspaceId,
@@ -501,8 +516,27 @@ export async function PATCH(request: NextRequest) {
     trackedDestinationUrl,
     secondaryDestinationUrl,
     secondaryButtonLabel,
-    ...automationData
+    followUpAnswered,
+    restartFollowUp,
+    ...changes
   } = parsed.data;
+  const automationData: typeof changes & { answeredReplySince?: Date | null } = changes;
+
+  const problem = replyProblem({
+    ...existing,
+    followUpAnswered: followUpAnswered ?? Boolean(existing.answeredReplySince),
+    ...changes,
+  });
+  if (problem) {
+    return NextResponse.json({ success: false, error: problem }, { status: 400 });
+  }
+  // The date decides which comments count as answered, so saving other changes
+  // must not move it: that would send everyone a second follow-up.
+  if (followUpAnswered === false || changes.lookbackDays === null) {
+    automationData.answeredReplySince = null;
+  } else if (followUpAnswered && (restartFollowUp || !existing.answeredReplySince)) {
+    automationData.answeredReplySince = new Date();
+  }
 
   // Moving a campaign to another account: it must be one of this workspace's.
   if (

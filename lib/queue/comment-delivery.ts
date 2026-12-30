@@ -51,6 +51,11 @@ export function lookbackMs(lookbackDays: number | null | undefined): number {
   return hours * 60 * 60 * 1000;
 }
 
+/** Whether the campaign sends a DM at all; without one it only replies publicly. */
+export function hasDm(campaign: Pick<Automation, "dmMessage">): boolean {
+  return Boolean(campaign.dmMessage.trim());
+}
+
 /**
  * The public replies to choose from for a comment; empty means post none.
  * `missedDm`: the comment is too old for a DM and never got one.
@@ -58,6 +63,7 @@ export function lookbackMs(lookbackDays: number | null | undefined): number {
 export function publicReplyPool(
   campaign: Pick<
     Automation,
+    | "dmMessage"
     | "lookbackDays"
     | "oldCommentReply"
     | "publicReplyEnabled"
@@ -66,9 +72,13 @@ export function publicReplyPool(
   >,
   missedDm: boolean
 ): string[] {
-  if (missedDm && campaign.lookbackDays && campaign.oldCommentReply)
-    return [campaign.oldCommentReply];
-  if (!campaign.publicReplyEnabled) return [];
-  if (campaign.publicReplyMessages.length > 0) return campaign.publicReplyMessages;
-  return campaign.publicReplyMessage ? [campaign.publicReplyMessage] : [];
+  const oldReply =
+    campaign.lookbackDays && campaign.oldCommentReply ? [campaign.oldCommentReply] : [];
+  if (missedDm && oldReply.length > 0) return oldReply;
+  if (campaign.publicReplyEnabled) {
+    if (campaign.publicReplyMessages.length > 0) return campaign.publicReplyMessages;
+    if (campaign.publicReplyMessage) return [campaign.publicReplyMessage];
+  }
+  // With no DM either, the older-comment reply is all the campaign has to say.
+  return hasDm(campaign) ? [] : oldReply;
 }

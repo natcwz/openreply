@@ -138,6 +138,10 @@ On the Campaigns page, press **Reply to existing comments**, or turn on **also r
 - Up to 7 days old: public reply and DM, as usual.
 - Over 7 days old: only the campaign's public reply for older comments, because Instagram refuses the DM. DM Logs shows them as "Too old for a DM".
 
+The DM is optional in a campaign that looks back. Leave it empty to only reply publicly; new comments then get no DM either, and DM Logs shows "Public reply only".
+
+To reply again under comments that already have your reply, tick **Also follow up on comments I already answered** and write the follow-up. Each matching comment gets it once, as a public reply, whether you or a campaign answered it. Only comments answered before you saved count, so nobody gets a reply and a follow-up back to back. Editing the text later does not send it again; to send another one to everybody, tick **Start again when I save**. Follow-ups share `COMMENT_POLL_MAX_PER_SWEEP` with the unanswered comments, which go first.
+
 Each campaign only answers comments inside its own look back. Campaigns with this off use `COMMENT_POLL_LOOKBACK_HOURS`; if you raise that past 7 days, they answer older comments with their usual public reply, or not at all when they have none.
 
 Public replies are not paced by `COMMENT_DM_MAX_PER_HOUR`, so lower `COMMENT_POLL_MAX_PER_SWEEP` while you catch up. `5` is about 60 public replies an hour per post. Raise `COMMENT_POLL_MAX_COMMENTS` only if a post has more than 800 comments in the period. Each sweep reads them all again, so turn the look back off once you have caught up. "Any post" campaigns only cover the 10 most recent posts.

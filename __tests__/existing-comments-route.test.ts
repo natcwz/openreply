@@ -1,11 +1,19 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { state, readComments, findLogs } = vi.hoisted(() => ({
+const { state, readComments, findLogs, findCampaign, countFollowUps } = vi.hoisted(() => ({
   state: { role: "OWNER" as string | null, account: true },
   readComments: vi.fn(),
   findLogs: vi.fn(),
+  findCampaign: vi.fn(),
+  countFollowUps: vi.fn(),
 }));
-vi.mock("@/lib/db/client", () => ({ prisma: { dmLog: { findMany: findLogs } } }));
+vi.mock("@/lib/db/client", () => ({
+  prisma: {
+    dmLog: { findMany: findLogs },
+    automation: { findFirst: findCampaign },
+    commentFollowUp: { count: countFollowUps },
+  },
+}));
 vi.mock("@/lib/queue/client", () => ({ getDMQueue: vi.fn() }));
 vi.mock("@/lib/instagram-accounts", () => ({
   getWorkspaceInstagramAccount: async (workspaceId: string) =>
@@ -41,6 +49,8 @@ describe("existing comments route", () => {
     state.role = "OWNER";
     state.account = true;
     findLogs.mockReset().mockResolvedValue([]);
+    findCampaign.mockReset().mockResolvedValue(null);
+    countFollowUps.mockReset().mockResolvedValue(0);
     readComments.mockReset().mockResolvedValue([
       comment("new", "recipe please", 1),
       comment("old", "recipe?", 40),
@@ -64,6 +74,17 @@ describe("existing comments route", () => {
     const { data } = await (await send({ ...search, automationId: "campaign" })).json();
     expect(data).toMatchObject({ recent: 0, old: 1 });
     expect(findLogs.mock.calls[0][0].where).toMatchObject({ automationId: "campaign", workspaceId: "ours" });
+  });
+
+  it("counts answered comments and how many got the current follow-up", async () => {
+    const round = new Date();
+    findCampaign.mockResolvedValue({ answeredReplySince: round });
+    countFollowUps.mockResolvedValue(1);
+    const { data } = await (await send({ ...search, automationId: "campaign" })).json();
+    expect(data).toMatchObject({ answered: 1, followedUp: 1 });
+    expect(data.answeredSamples.map((s: { id: string }) => s.id)).toEqual(["replied"]);
+    expect(countFollowUps.mock.calls[0][0].where).toMatchObject({ round, commentId: { in: ["replied"] } });
+    expect(findCampaign.mock.calls[0][0].where).toEqual({ id: "campaign", workspaceId: "ours" });
   });
 
   it.each([[null, 401], ["MEMBER", 403]])("refuses role %s", async (role, status) => {
