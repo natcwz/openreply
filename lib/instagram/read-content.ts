@@ -1,7 +1,7 @@
 import * as meta from "@/lib/meta/client";
 import { zernioInstagramId } from "@/lib/zernio/account-id";
 import { zernioRequest } from "@/lib/zernio/client";
-import type { InstagramContext } from "./context";
+import type { InstagramContext, ZernioContext } from "./context";
 
 type Comment = {
   id: string;
@@ -63,15 +63,22 @@ export async function getRecentMediaComments({
     .slice(0, max);
 }
 
-export async function getUserMedia({
+// Zernio rejects a larger page with a 400 instead of clamping it.
+const ZERNIO_POSTS_PAGE_SIZE = 100;
+
+async function getZernioPostsPage({
   context,
-  limit = 25,
+  limit,
+  cursor,
 }: {
-  context: InstagramContext;
-  limit?: number;
-}): Promise<meta.InstagramMedia[]> {
-  if (context.provider === "META")
-    return meta.getUserMedia(context, limit, context.instagramId);
+  context: ZernioContext;
+  limit: number;
+  cursor?: string;
+}): Promise<{ media: meta.InstagramMedia[]; nextCursor?: string }> {
+  const query = new URLSearchParams({
+    limit: String(Math.min(limit, ZERNIO_POSTS_PAGE_SIZE)),
+    ...(cursor ? { cursor } : {}),
+  });
   const result = await zernioRequest<{
     posts: {
       id: string;
@@ -83,11 +90,12 @@ export async function getUserMedia({
       likeCount?: number;
       commentCount?: number;
     }[];
+    pagination?: { hasMore: boolean; nextCursor?: string | null };
   }>({
     apiKey: context.apiKey,
-    path: `/accounts/${encodeURIComponent(context.accountId)}/posts`,
+    path: `/accounts/${encodeURIComponent(context.accountId)}/posts?${query}`,
   });
-  return result.posts.slice(0, limit).map((p) => ({
+  const media = result.posts.map((p) => ({
     id: p.id,
     caption: p.message,
     timestamp: p.createdTime,
@@ -107,6 +115,25 @@ export async function getUserMedia({
     like_count: p.likeCount,
     comments_count: p.commentCount,
   }));
+  return {
+    media,
+    nextCursor: result.pagination?.hasMore
+      ? (result.pagination.nextCursor ?? undefined)
+      : undefined,
+  };
+}
+
+export async function getUserMedia({
+  context,
+  limit = 25,
+}: {
+  context: InstagramContext;
+  limit?: number;
+}): Promise<meta.InstagramMedia[]> {
+  if (context.provider === "META")
+    return meta.getUserMedia(context, limit, context.instagramId);
+  const { media } = await getZernioPostsPage({ context, limit });
+  return media.slice(0, limit);
 }
 
 export async function getAllUserMedia({
@@ -115,10 +142,26 @@ export async function getAllUserMedia({
 }: {
   context: InstagramContext;
   max?: number;
-}) {
-  return context.provider === "META"
-    ? meta.getAllUserMedia(context, max, context.instagramId)
-    : getUserMedia({ context, limit: max });
+}): Promise<meta.InstagramMedia[]> {
+  if (context.provider === "META")
+    return meta.getAllUserMedia(context, max, context.instagramId);
+  // Keyed by id: a post published between two pages shifts the listing, which
+  // can repeat a post.
+  const results = new Map<string, meta.InstagramMedia>();
+  const seen = new Set<string>();
+  let cursor: string | undefined;
+  do {
+    const page = await getZernioPostsPage({
+      context,
+      limit: max - results.size,
+      cursor,
+    });
+    for (const post of page.media) results.set(post.id, post);
+    cursor = page.nextCursor;
+    if (!cursor || seen.has(cursor)) break;
+    seen.add(cursor);
+  } while (results.size < max);
+  return [...results.values()].slice(0, max);
 }
 
 export async function getUserInfo({

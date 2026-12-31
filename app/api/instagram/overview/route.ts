@@ -25,6 +25,9 @@ const MAX_POSTS = 500;
 // How many insight requests to run at once.
 const INSIGHTS_CONCURRENCY = 8;
 
+// Each post needs its own Zernio analytics request, so its reports stay small.
+const ZERNIO_MAX_POSTS = 25;
+
 /** Map over items with a bounded number of in-flight async operations. */
 async function mapWithConcurrency<T, R>(
   items: T[],
@@ -133,14 +136,14 @@ export async function GET(request: NextRequest) {
         ? Math.max(parsedCount, 1)
         : 50;
 
+    const maxPosts =
+      account.provider === "ZERNIO" ? ZERNIO_MAX_POSTS : MAX_POSTS;
     const target = isAll
-      ? MAX_POSTS
-      : Math.min(requestedCount as number, MAX_POSTS);
+      ? maxPosts
+      : Math.min(requestedCount as number, maxPosts);
 
     const media = await getAllUserMedia({ context: accessToken, max: target });
-    const truncated =
-      media.length >= MAX_POSTS ||
-      (account.provider === "ZERNIO" && media.length >= 25);
+    const truncated = media.length >= maxPosts;
 
     // Likes and comments come free with basic media fields. Views / reach /
     // saved / shares require the insights permission, so fetch them per media

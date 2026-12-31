@@ -31,8 +31,8 @@ There is one saved Zernio connection and selected profile per workspace. Existin
 | --- | --- |
 | Campaigns, keywords, public replies, private replies, DM buttons | Run through OpenReply, with API calls sent through Zernio. Platform constraints still apply. |
 | Incoming comments, DMs, and follow-gate postbacks | Delivered through OpenReply’s signed Zernio webhook subscription and processed by its campaign queue. |
-| Post picker | Shows the **latest 25 posts**. Older posts are not available through this picker. |
-| Post reporting and analytics | Require Zernio’s **analytics add-on** and synced data. Missing data is not evidence of zero activity. |
+| Post picker | Shows up to 300 posts, newest first, the same as direct Meta. |
+| Post reporting and analytics | Cover the **latest 25 posts**. Require Zernio’s **analytics add-on** and synced data. Missing data is not evidence of zero activity. |
 | Follower count snapshots | Can be **up to 24 hours old**. They are reporting snapshots, not live follower checks. |
 | Follow gate | Uses follower status when available. Unknown remains unknown and the existing fail-open behavior is preserved. |
 | Inbox | Opening conversations and sending replies are supported. A preview is omitted when the API does not provide message direction; this does not mean the thread is empty. |

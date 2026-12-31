@@ -4,6 +4,9 @@ import { getWorkspaceInstagramAccount } from "@/lib/instagram-accounts";
 import { getAllUserMedia, getUserMedia } from "@/lib/instagram/provider";
 import { createInstagramContext } from "@/lib/instagram/provider";
 
+// `all=true` reads several pages one after another, a few seconds each.
+export const maxDuration = 60;
+
 export async function GET(request: NextRequest) {
   const workspaceId = await getCurrentWorkspaceId();
   if (!workspaceId) {
@@ -42,7 +45,7 @@ export async function GET(request: NextRequest) {
       const limitParam = request.nextUrl.searchParams.get("limit");
       const parsedLimit = limitParam ? Number.parseInt(limitParam, 10) : 25;
       const limit = Number.isFinite(parsedLimit)
-        ? Math.min(Math.max(parsedLimit, 1), 50)
+        ? Math.min(Math.max(parsedLimit, 1), 100)
         : 25;
       posts = await getUserMedia({ context: accessToken, limit: limit });
     }
@@ -51,10 +54,6 @@ export async function GET(request: NextRequest) {
       success: true,
       data: posts,
       provider: account.provider,
-      limitations:
-        account.provider === "ZERNIO"
-          ? ["Zernio returns the 25 most recent Instagram posts."]
-          : [],
     });
   } catch (err) {
     console.error("[Instagram Posts] Error:", err);

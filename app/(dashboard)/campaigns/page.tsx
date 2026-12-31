@@ -147,7 +147,7 @@ export default function CampaignsPage() {
 
     Promise.all(
       accountIds.map((accountId) =>
-        fetch(`/api/instagram/posts?instagramAccountId=${accountId}&limit=50`)
+        fetch(`/api/instagram/posts?instagramAccountId=${accountId}&limit=100`)
           .then((res) => res.json())
           .then((payload) =>
             payload.success

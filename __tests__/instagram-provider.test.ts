@@ -12,6 +12,7 @@ import {
   getRecentMediaComments,
   getUserFollowStatus,
   getUserInfo,
+  getAllUserMedia,
   getUserMedia,
   sendPrivateReply,
 } from "@/lib/instagram/provider";
@@ -331,6 +332,74 @@ it("recognizes Reels only from an explicit Instagram Reel permalink", async () =
     comments_count: 3,
   });
   expect(media[1].media_product_type).toBeUndefined();
+});
+
+describe("Zernio post listing", () => {
+  const posts = (from: number, count: number) =>
+    Array.from({ length: count }, (_, i) => ({
+      id: `p${from + i}`,
+      message: "caption",
+      createdTime: "2026-09-08T12:00:00.000Z",
+      mediaType: "image",
+    }));
+  const requested = (call: number) =>
+    new URL(fetchMock.mock.calls[call][0] as string).searchParams;
+
+  beforeEach(() => {
+    fetchMock.mockReset();
+    vi.stubGlobal("fetch", fetchMock);
+  });
+
+  it("follows cursors to older posts and drops repeats", async () => {
+    respond({
+      posts: posts(0, 100),
+      pagination: { hasMore: true, nextCursor: "older+/=" },
+    });
+    respond({
+      posts: posts(99, 30),
+      pagination: { hasMore: false, nextCursor: null },
+    });
+    const media = await getAllUserMedia({ context, max: 300 });
+    expect(media).toHaveLength(129);
+    expect(media.at(-1)?.id).toBe("p128");
+    expect(requested(0).get("limit")).toBe("100");
+    expect(requested(0).has("cursor")).toBe(false);
+    expect(requested(1).get("cursor")).toBe("older+/=");
+  });
+
+  it("stops at max even when older posts remain", async () => {
+    respond({
+      posts: posts(0, 100),
+      pagination: { hasMore: true, nextCursor: "a" },
+    });
+    respond({
+      posts: posts(100, 20),
+      pagination: { hasMore: true, nextCursor: "b" },
+    });
+    expect(await getAllUserMedia({ context, max: 120 })).toHaveLength(120);
+    expect(requested(1).get("limit")).toBe("20");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("stops when a cursor repeats", async () => {
+    for (const from of [0, 1])
+      respond({
+        posts: posts(from, 1),
+        pagination: { hasMore: true, nextCursor: "same" },
+      });
+    expect(await getAllUserMedia({ context, max: 300 })).toHaveLength(2);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("reads a single page of the requested size for recent posts", async () => {
+    respond({
+      posts: posts(0, 10),
+      pagination: { hasMore: true, nextCursor: "a" },
+    });
+    expect(await getUserMedia({ context, limit: 10 })).toHaveLength(10);
+    expect(requested(0).get("limit")).toBe("10");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
 });
 
 it("adds a repeatable idempotency key and stops on an unconfirmed direct send", async () => {

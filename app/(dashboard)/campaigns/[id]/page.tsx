@@ -95,7 +95,7 @@ export default function CampaignDetailPage() {
       .catch(() => setAvatarUrl(null));
 
     if (campaign.postId) {
-      fetch(`/api/instagram/posts?instagramAccountId=${acct}&limit=50`)
+      fetch(`/api/instagram/posts?instagramAccountId=${acct}&limit=100`)
         .then((r) => r.json())
         .then((payload) => {
           if (!payload.success) return;
